@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GlobeControls } from './globeControls.js';
+import { createDecor, SEG_W, SEG_H } from './decor.js';
 
 const Z = 3, N = 2 ** Z, T = 256;
 const info = document.getElementById('info');
@@ -154,8 +155,9 @@ mat.onBeforeCompile = (sh) => {
       diffuseColor.rgb = col * shade;
     }`);
 };
-const globe = new THREE.Mesh(new THREE.SphereGeometry(1, 256, 128), mat);
+const globe = new THREE.Mesh(new THREE.SphereGeometry(1, SEG_W, SEG_H), mat);
 globe.rotation.y = -Math.PI / 2;
+const decor = createDecor(globe, { cls: classTex.image.data, cw: classTex.image.width, ch: classTex.image.height, hgt: hm.data, hw: W, hh: H });
 const pivot = new THREE.Group();
 pivot.add(globe);
 scene.add(pivot);
@@ -180,4 +182,4 @@ addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
 });
-renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+renderer.setAnimationLoop(() => { controls.update(); decor.update(camera); renderer.render(scene, camera); });

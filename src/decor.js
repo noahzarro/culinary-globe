@@ -1,0 +1,147 @@
+import * as THREE from 'three';
+import { TYPES } from './models.js';
+
+// Scatters the procedural models over the globe by land-cover class + elevation, as InstancedMesh
+// objects grouped in lon/lat cells so only cells near the camera are drawn.
+const WATER = 0, FOREST = 1, SHRUB = 2, GRASS = 3, FARM = 4;
+const CELL = 12;                 // degrees
+const CANDIDATES = 900000;       // random surface samples; density = acceptance prob per type
+const SHOW_BELOW = 1.65;         // camera distance below which decor is drawn
+const EXAG = 0.000016;           // must match the vertex shader
+const D2R = Math.PI / 180;
+export const SEG_W = 512, SEG_H = 256; // globe mesh segments, shared with main.js
+
+function rngFrom(seed) {
+  return () => {
+    seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function createDecor(parent, { cls, cw, ch, hgt, hw, hh }) {
+  const rnd = rngFrom(1234);
+  const cols = 360 / CELL, rows = 180 / CELL;
+  const cells = new Map(); // cell index -> { type -> matrices[] }
+
+  const sample = (lon, lat) => {
+    const u = (lon + 180) / 360, v = lat / 180 + 0.5;
+    const c = cls[Math.min(ch - 1, Math.max(0, (v * ch) | 0)) * cw + (((u * cw) | 0) % cw)];
+    const e = THREE.DataUtils.fromHalfFloat(hgt[Math.min(hh - 1, Math.max(0, (v * hh) | 0)) * hw + (((u * hw) | 0) % hw)]);
+    return [c, e];
+  };
+
+  // Height of the rendered mesh: the vertex shader samples the (linearly filtered) heightmap only at
+  // mesh vertices, so place models on the bilinear interpolation of those vertex heights.
+  const half = (x, y) => THREE.DataUtils.fromHalfFloat(hgt[Math.min(hh - 1, Math.max(0, y)) * hw + ((x % hw) + hw) % hw]);
+  const vertexH = (i, j) => { // i: 0..SEG_W, j: 0..SEG_H from south
+    const x = (i / SEG_W) * hw - 0.5, y = (j / SEG_H) * hh - 0.5;
+    const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+    const e = (half(x0, y0) * (1 - fx) + half(x0 + 1, y0) * fx) * (1 - fy) + (half(x0, y0 + 1) * (1 - fx) + half(x0 + 1, y0 + 1) * fx) * fy;
+    return Math.max(e, 0);
+  };
+  const meshHeight = (lon, lat) => {
+    const x = ((lon + 180) / 360) * SEG_W, y = ((lat + 90) / 180) * SEG_H;
+    const i = Math.floor(x), j = Math.min(SEG_H - 1, Math.floor(y)), fx = x - i, fy = y - j;
+    return (vertexH(i, j) * (1 - fx) + vertexH(i + 1, j) * fx) * (1 - fy) + (vertexH(i, j + 1) * (1 - fx) + vertexH(i + 1, j + 1) * fx) * fy;
+  };
+
+  const qUp = new THREE.Quaternion(), qYaw = new THREE.Quaternion(), pos = new THREE.Vector3();
+  const up = new THREE.Vector3(0, 1, 0), mat = new THREE.Matrix4(), scl = new THREE.Vector3();
+  function place(type, lon, lat, e, size = 1, sink = 0.0003) {
+    const phi = ((lon + 180) / 360) * 2 * Math.PI, th = Math.PI / 2 - lat * D2R;
+    const r = 1 + meshHeight(lon, lat) * EXAG - sink;
+    pos.set(-Math.cos(phi) * Math.sin(th), Math.cos(th), Math.sin(phi) * Math.sin(th)); // same as SphereGeometry
+    qUp.setFromUnitVectors(up, pos);
+    qYaw.setFromAxisAngle(up, rnd() * Math.PI * 2);
+    pos.multiplyScalar(r);
+    const s = TYPES[type].scale * size * (0.75 + 0.5 * rnd());
+    mat.compose(pos, qUp.multiply(qYaw), scl.set(s, s, s));
+    const key = Math.floor((lat + 90) / CELL) * cols + Math.floor((lon + 180) / CELL);
+    let cell = cells.get(key);
+    if (!cell) cells.set(key, (cell = {}));
+    (cell[type] ||= []).push(mat.clone());
+  }
+  function herd(type, lon, lat, n, spread = 0.5) {
+    for (let i = 0; i < n; i++) {
+      const lo = lon + (rnd() - 0.5) * spread * 2 / Math.max(0.2, Math.cos(lat * D2R)), la = lat + (rnd() - 0.5) * spread * 2;
+      const [c, e] = sample(lo, la);
+      if (c !== WATER && e >= 0) place(type, lo, la, e, 1, 0.0003);
+    }
+  }
+
+  for (let i = 0; i < CANDIDATES; i++) {
+    const lon = rnd() * 360 - 180, lat = Math.asin(2 * rnd() - 1) / D2R;
+    if (Math.abs(lat) > 84) continue;
+    const [c, e] = sample(lon, lat), a = Math.abs(lat), p = rnd();
+    if (e < 0 || c === WATER) continue;
+    if (e > 1800 && c !== 7 && p < 0.03) { place('boulder', lon, lat, e); continue; } // mountain rock
+    switch (c) {
+      case FOREST:
+        if (e > 2200 || (a > 55 && e > 1200) || p > 0.7) break;
+        if (a < 23) place(rnd() < 0.5 ? 'palm' : 'broadleaf', lon, lat, e);
+        else if (a > 50) place(rnd() < 0.85 ? 'pine' : 'broadleaf', lon, lat, e);
+        else place(rnd() < 0.5 ? 'pine' : 'broadleaf', lon, lat, e);
+        break;
+      case SHRUB:
+        if (p < 0.07) place('bush', lon, lat, e); else if (p < 0.12) place('grass', lon, lat, e);
+        else if (p < 0.15) place('boulder', lon, lat, e, 0.4 + rnd() * 0.7);
+        break;
+      case GRASS:
+        if (p < 0.3) place('grass', lon, lat, e);
+        else if (p < 0.31) place('broadleaf', lon, lat, e);
+        else if (p < 0.3125) herd('sheep', lon, lat, 3 + ((rnd() * 4) | 0));
+        break;
+      case FARM:
+        if (p < 0.04) place('grass', lon, lat, e);
+        else if (p < 0.0425) herd('sheep', lon, lat, 3 + ((rnd() * 5) | 0));
+        break;
+    }
+  }
+
+  // Build one InstancedMesh per cell and type
+  const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
+  const geos = {};
+  const root = new THREE.Group();
+  root.visible = false;
+  parent.add(root);
+  const list = [];
+  const col = new THREE.Color();
+  let total = 0;
+  for (const [key, cell] of cells) {
+    const g = new THREE.Group();
+    for (const [type, mats] of Object.entries(cell)) {
+      const mesh = new THREE.InstancedMesh((geos[type] ||= TYPES[type].geo()), material, mats.length);
+      mats.forEach((m, i) => {
+        mesh.setMatrixAt(i, m);
+        const b = 0.82 + rnd() * 0.3; // per-instance brightness variation
+        mesh.setColorAt(i, col.setRGB(b, b, b));
+      });
+      mesh.computeBoundingSphere();
+      g.add(mesh);
+      total += mats.length;
+    }
+    root.add(g);
+    const lat = ((Math.floor(key / cols) + 0.5) * CELL - 90) * D2R, lon = (((key % cols) + 0.5) * CELL - 180) * D2R;
+    const phi = lon + Math.PI, th = Math.PI / 2 - lat;
+    list.push({ g, dir: new THREE.Vector3(-Math.cos(phi) * Math.sin(th), Math.cos(th), Math.sin(phi) * Math.sin(th)) });
+  }
+  console.log(`decor: ${total} instances in ${list.length} cells`);
+
+  const d = new THREE.Vector3(), margin = CELL * D2R * 0.9;
+  return {
+    total,
+    update(camera) {
+      const z = camera.position.z, on = z < SHOW_BELOW;
+      root.visible = on;
+      if (!on) return;
+      parent.updateWorldMatrix(true, false);
+      const maxAngle = Math.acos(Math.min(1, 1 / z)) + margin;
+      for (const { g, dir } of list) {
+        d.copy(dir).transformDirection(parent.matrixWorld);
+        g.visible = Math.acos(Math.min(1, d.z)) < maxAngle; // camera looks down -Z from +Z
+      }
+    },
+  };
+}
