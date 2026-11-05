@@ -41,10 +41,13 @@ export function createDecor(parent, { cls, cw, ch, hgt, hw, hh }) {
     const e = (half(x0, y0) * (1 - fx) + half(x0 + 1, y0) * fx) * (1 - fy) + (half(x0, y0 + 1) * (1 - fx) + half(x0 + 1, y0 + 1) * fx) * fy;
     return Math.max(e, 0);
   };
+  // Rendered surface = flat triangles of SphereGeometry. Each quad is split along the NW-SE diagonal
+  // (triangles SW,NW,SE and NW,NE,SE), so interpolate per triangle, not bilinearly.
   const meshHeight = (lon, lat) => {
     const x = ((lon + 180) / 360) * SEG_W, y = ((lat + 90) / 180) * SEG_H;
     const i = Math.floor(x), j = Math.min(SEG_H - 1, Math.floor(y)), fx = x - i, fy = y - j;
-    return (vertexH(i, j) * (1 - fx) + vertexH(i + 1, j) * fx) * (1 - fy) + (vertexH(i, j + 1) * (1 - fx) + vertexH(i + 1, j + 1) * fx) * fy;
+    const sw = vertexH(i, j), se = vertexH(i + 1, j), nw = vertexH(i, j + 1), ne = vertexH(i + 1, j + 1);
+    return fx + fy <= 1 ? sw + fx * (se - sw) + fy * (nw - sw) : ne + (1 - fx) * (nw - ne) + (1 - fy) * (se - ne);
   };
 
   const qUp = new THREE.Quaternion(), qYaw = new THREE.Quaternion(), pos = new THREE.Vector3();
@@ -100,6 +103,49 @@ export function createDecor(parent, { cls, cw, ch, hgt, hw, hh }) {
     }
   }
 
+  // Sheep wander on slow lissajous paths in their local tangent plane, facing their direction of travel.
+  const ROAM = 0.007;
+  const _p = new THREE.Vector3(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(), _o = new THREE.Vector3();
+  const _yaw = new THREE.Quaternion(), _m = new THREE.Matrix4(), _Y = new THREE.Vector3(0, 1, 0);
+  function makeRoamer(mesh, mats) {
+    const n = mats.length, home = new Float32Array(n * 11), ph = new Float32Array(n * 6);
+    mats.forEach((m, i) => {
+      m.decompose(_p, _q, _s);
+      home.set([_p.x, _p.y, _p.z, _q.x, _q.y, _q.z, _q.w, _s.x, _p.length(), 0, 0], i * 11);
+      for (let k = 0; k < 6; k++) ph[i * 6 + k] = rnd();
+    });
+    mesh.frustumCulled = false; // instances move; cells are already culled by direction
+    return { mesh, n, home, ph, last: new Float32Array(n * 2) };
+  }
+  // Position at tangent offset (ox, oz) from home; returns false if that spot is water.
+  function ground(h, home, q, ox, oz) {
+    _o.set(ox, 0, oz).applyQuaternion(q);
+    _p.set(home[h], home[h + 1], home[h + 2]).add(_o).normalize();
+    const lon = (THREE.MathUtils.euclideanModulo(Math.atan2(_p.z, -_p.x), 2 * Math.PI) / (2 * Math.PI)) * 360 - 180, lat = 90 - Math.acos(Math.max(-1, Math.min(1, _p.y))) / D2R;
+    const [c, e] = sample(lon, lat);
+    if (c === WATER || e < 0) return false;
+    _p.multiplyScalar(1 + meshHeight(lon, lat) * EXAG - 0.0003); // follow the rendered terrain
+    return true;
+  }
+  function roam(r, t) {
+    const { mesh, n, home, ph, last } = r;
+    for (let i = 0; i < n; i++) {
+      const h = i * 11, f = i * 6;
+      const w1 = 0.25 + ph[f] * 0.3, w2 = 0.2 + ph[f + 1] * 0.3, p1 = ph[f + 2] * 6.28, p2 = ph[f + 3] * 6.28;
+      const a1 = t * w1 + p1, a2 = t * w2 + p2, amp = ROAM * (0.4 + ph[f + 4]);
+      let ox = amp * Math.sin(a1), oz = amp * Math.sin(a2);
+      const vx = amp * w1 * Math.cos(a1), vz = amp * w2 * Math.cos(a2);
+      _q.set(home[h + 3], home[h + 4], home[h + 5], home[h + 6]);
+      if (ground(h, home, _q, ox, oz)) { last[i * 2] = ox; last[i * 2 + 1] = oz; }
+      else { ground(h, home, _q, last[i * 2], last[i * 2 + 1]); } // stand still at the shore
+      _yaw.setFromAxisAngle(_Y, Math.atan2(-vz, vx));
+      _q.multiply(_yaw);
+      const sc = home[h + 7];
+      mesh.setMatrixAt(i, _m.compose(_p, _q, _s.set(sc, sc, sc)));
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  }
+
   // Build one InstancedMesh per cell and type
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
   const geos = {};
@@ -111,6 +157,7 @@ export function createDecor(parent, { cls, cw, ch, hgt, hw, hh }) {
   let total = 0;
   for (const [key, cell] of cells) {
     const g = new THREE.Group();
+    const anim = [];
     for (const [type, mats] of Object.entries(cell)) {
       const mesh = new THREE.InstancedMesh((geos[type] ||= TYPES[type].geo()), material, mats.length);
       mats.forEach((m, i) => {
@@ -118,14 +165,15 @@ export function createDecor(parent, { cls, cw, ch, hgt, hw, hh }) {
         const b = 0.82 + rnd() * 0.3; // per-instance brightness variation
         mesh.setColorAt(i, col.setRGB(b, b, b));
       });
-      mesh.computeBoundingSphere();
+      if (type === 'sheep') anim.push(makeRoamer(mesh, mats));
+      else mesh.computeBoundingSphere();
       g.add(mesh);
       total += mats.length;
     }
     root.add(g);
     const lat = ((Math.floor(key / cols) + 0.5) * CELL - 90) * D2R, lon = (((key % cols) + 0.5) * CELL - 180) * D2R;
     const phi = lon + Math.PI, th = Math.PI / 2 - lat;
-    list.push({ g, dir: new THREE.Vector3(-Math.cos(phi) * Math.sin(th), Math.cos(th), Math.sin(phi) * Math.sin(th)) });
+    list.push({ g, anim, dir: new THREE.Vector3(-Math.cos(phi) * Math.sin(th), Math.cos(th), Math.sin(phi) * Math.sin(th)) });
   }
   console.log(`decor: ${total} instances in ${list.length} cells`);
 
@@ -133,14 +181,15 @@ export function createDecor(parent, { cls, cw, ch, hgt, hw, hh }) {
   return {
     total,
     update(camera) {
-      const z = camera.position.z, on = z < SHOW_BELOW;
+      const z = camera.position.z, on = z < SHOW_BELOW, now = performance.now() / 1000;
       root.visible = on;
       if (!on) return;
       parent.updateWorldMatrix(true, false);
       const maxAngle = Math.acos(Math.min(1, 1 / z)) + margin;
-      for (const { g, dir } of list) {
+      for (const { g, dir, anim } of list) {
         d.copy(dir).transformDirection(parent.matrixWorld);
         g.visible = Math.acos(Math.min(1, d.z)) < maxAngle; // camera looks down -Z from +Z
+        if (g.visible) for (const r of anim) roam(r, now);
       }
     },
   };
