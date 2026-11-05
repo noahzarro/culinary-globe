@@ -182,7 +182,7 @@ export function createDecor(parent, { cls, cw, ch, hgt, hw, hh }) {
 
   const d = new THREE.Vector3(), margin = CELL * D2R * 0.9;
   return {
-    total,
+    total, heightAt: meshHeight, EXAG,
     update(camera) {
       const z = camera.position.z, on = z < SHOW_BELOW, now = performance.now() / 1000;
       root.visible = on;

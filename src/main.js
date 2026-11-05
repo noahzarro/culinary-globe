@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import { GlobeControls } from './globeControls.js';
+import { createCitySelector } from './cities.js';
 import { createDecor, SEG_W, SEG_H, SHOW_BELOW } from './decor.js';
 
 const Z = 3, N = 2 ** Z, T = 256;
 const info = document.getElementById('info');
+const SELECT_MODE = new URLSearchParams(location.search).get('mode') === 'select';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -172,7 +174,7 @@ const decor = createDecor(globe, { cls: classTex.image.data, cw: classTex.image.
 const pivot = new THREE.Group();
 pivot.add(globe);
 scene.add(pivot);
-const controls = new GlobeControls(camera, renderer.domElement, pivot, { min: 1.05, max: SHOW_BELOW - 0.01, maxLat: 80 });
+const controls = new GlobeControls(camera, renderer.domElement, pivot, { min: 1.05, max: SELECT_MODE ? 4 : SHOW_BELOW - 0.01, maxLat: 80 });
 { // optional view override for testing: ?z=1.4&lon=10&lat=48
   const q = new URLSearchParams(location.search);
   camera.position.z = q.has('free') ? +q.get('z') : THREE.MathUtils.clamp(q.has('z') ? +q.get('z') : controls.max, controls.min, controls.max); // ?free skips the zoom clamp (debug)
@@ -224,9 +226,11 @@ function updateGlow() {
   scene.add(stars);
 }
 
+const selector = SELECT_MODE ? await createCitySelector({ globe, camera, renderer, decor, baseUrl: import.meta.env.BASE_URL }) : null;
+
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
 });
-renderer.setAnimationLoop(() => { controls.update(); updateGlow(); decor.update(camera); renderer.render(scene, camera); });
+renderer.setAnimationLoop(() => { controls.update(); updateGlow(); if (SELECT_MODE) selector.update(); else decor.update(camera); renderer.render(scene, camera); });
