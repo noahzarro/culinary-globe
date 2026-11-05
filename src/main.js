@@ -14,99 +14,145 @@ const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.01, 1
 camera.position.set(0, 0, 3.2);
 const sun = new THREE.DirectionalLight(0xffffff, 2.2);
 sun.position.set(5, 3, 5);
-scene.add(sun, new THREE.AmbientLight(0x8090a0, 0.8));
+scene.add(sun, new THREE.AmbientLight(0xa0b0c0, 1.3));
 
-// Terrarium elevation tiles (Web Mercator XYZ) composited into one canvas.
-async function loadHeight() {
-  const c = document.createElement('canvas');
-  c.width = c.height = N * T;
-  const ctx = c.getContext('2d', { willReadFrequently: true });
-  await Promise.all([...Array(N * N)].map(async (_, i) => {
-    const x = i % N, y = (i / N) | 0;
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.src = `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${Z}/${x}/${y}.png`;
-    await img.decode();
-    ctx.drawImage(img, x * T, y * T);
-  }));
-  return ctx.getImageData(0, 0, c.width, c.height);
+// Land-cover class ids (see scripts/landcover.py). Texture layer index == class id.
+const LAYERS = ['water', 'forest', 'shrub', 'grass', 'farm', 'urban', 'wetland', 'snow', 'desert', 'rock'];
+const TINT = [
+  [1, 1, 1], [0.62, 0.82, 0.62], [0.95, 0.9, 0.75], [0.75, 1.1, 0.7], [1.45, 1.25, 0.6],
+  [0.9, 0.9, 0.95], [0.6, 0.85, 0.85], [1, 1, 1], [1, 1, 1], [0.8, 0.78, 0.78],
+].map((t) => new THREE.Vector3(...t));
+const TEX_SIZE = 512, TEX_REPEAT = 220;
+
+function loadImage(url) {
+  const img = new Image();
+  img.src = import.meta.env.BASE_URL + url;
+  return img.decode().then(() => img);
 }
 
-// Land-cover class ids (see scripts/landcover.py), class id in the R channel.
-const WATER = 0, FOREST = 1, SHRUB = 2, GRASS = 3, FARM = 4, URBAN = 5, WETLAND = 6, SNOW = 7, DESERT = 8;
-const PALETTE = {
-  [FOREST]: [52, 110, 56], [SHRUB]: [150, 140, 80], [GRASS]: [140, 170, 75],
-  [FARM]: [214, 196, 96], [URBAN]: [150, 140, 135], [WETLAND]: [80, 140, 120],
-  [SNOW]: [240, 244, 250], [DESERT]: [222, 188, 122],
-};
-const ROCK = [128, 118, 108], PEAK = [245, 246, 250];
-
 async function loadLandcover() {
-  const img = new Image();
-  img.src = import.meta.env.BASE_URL + 'landcover.png';
-  await img.decode();
+  const img = await loadImage('landcover.png');
   const c = document.createElement('canvas');
   c.width = img.width; c.height = img.height;
   const ctx = c.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(img, 0, 0);
-  return ctx.getImageData(0, 0, c.width, c.height);
+  const px = ctx.getImageData(0, 0, c.width, c.height).data;
+  const out = new Uint8Array(c.width * c.height);
+  for (let j = 0; j < c.height; j++) // flip: DataTexture row 0 = south
+    for (let i = 0; i < c.width; i++) out[(c.height - 1 - j) * c.width + i] = px[(j * c.width + i) * 4];
+  const tex = new THREE.DataTexture(out, c.width, c.height, THREE.RedFormat, THREE.UnsignedByteType);
+  tex.minFilter = tex.magFilter = THREE.NearestFilter; // class ids must never be interpolated
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.needsUpdate = true;
+  return tex;
 }
 
-const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-const sm = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+async function loadTextureArray() {
+  const imgs = await Promise.all(LAYERS.map((n) => loadImage(`tex/${n}.jpg`)));
+  const c = document.createElement('canvas');
+  c.width = c.height = TEX_SIZE;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  const data = new Uint8Array(TEX_SIZE * TEX_SIZE * 4 * imgs.length);
+  imgs.forEach((im, i) => {
+    ctx.drawImage(im, 0, 0, TEX_SIZE, TEX_SIZE);
+    data.set(ctx.getImageData(0, 0, TEX_SIZE, TEX_SIZE).data, i * TEX_SIZE * TEX_SIZE * 4);
+  });
+  const tex = new THREE.DataArrayTexture(data, TEX_SIZE, TEX_SIZE, imgs.length);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  tex.needsUpdate = true;
+  return tex;
+}
 
-// Equirectangular height + stylized color, from Mercator elevation + land cover.
-function bake(src, lc, W, H) {
-  const h = new Float32Array(W * H), col = new Uint8Array(W * H * 4);
-  const S = src.width;
-  for (let j = 0; j < H; j++) {
-    const lat = (0.5 - (j + 0.5) / H) * Math.PI;
-    const m = 0.5 - Math.log(Math.tan(Math.PI / 4 + Math.max(-1.48, Math.min(1.48, lat)) / 2)) / (2 * Math.PI);
-    const sy = Math.min(S - 1, Math.max(0, (m * S) | 0));
-    const row = H - 1 - j; // DataTexture row 0 = bottom (south)
-    for (let i = 0; i < W; i++) {
-      const sx = Math.min(S - 1, ((i / W) * S) | 0);
-      const p = (sy * S + sx) * 4;
-      const e = src.data[p] * 256 + src.data[p + 1] + src.data[p + 2] / 256 - 32768;
-      const cls = lc.data[((j * lc.width) + ((i / W * lc.width) | 0)) * 4];
-      h[row * W + i] = e;
-      let rgb;
-      if (e < 0 || (cls === WATER && e < 5)) {
-        const t = Math.max(0, 1 + e / 6000); rgb = [20 * t + 10, 70 * t + 30, 140 * t + 60];
-        if (e >= 0) rgb = [60, 130, 190]; // lakes
-      } else {
-        rgb = PALETTE[cls] || PALETTE[GRASS];
-        rgb = mix(rgb, ROCK, sm(1200, 2600, e) * (cls === SNOW ? 0 : 1)); // mountain
-        rgb = mix(rgb, PEAK, sm(3600, 4800, e));
-      }
-      const q = (row * W + i) * 4;
-      col[q] = rgb[0]; col[q + 1] = rgb[1]; col[q + 2] = rgb[2]; col[q + 3] = 255;
+// Elevation: scripts/elevation.py bakes meters into RGB (v = (e + 11000) / 4, R = v >> 8, G = v & 255).
+async function loadHeight() {
+  const img = await loadImage('height.png');
+  const c = document.createElement('canvas');
+  c.width = img.width; c.height = img.height;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0);
+  const px = ctx.getImageData(0, 0, c.width, c.height).data;
+  const h = new Uint16Array(c.width * c.height);
+  for (let j = 0; j < c.height; j++) { // flip: DataTexture row 0 = south
+    const row = c.height - 1 - j;
+    for (let i = 0; i < c.width; i++) {
+      const p = (j * c.width + i) * 4;
+      h[row * c.width + i] = THREE.DataUtils.toHalfFloat(((px[p] << 8) | px[p + 1]) * 4 - 11000);
     }
   }
-  return { h, col };
+  return { data: h, width: c.width, height: c.height };
 }
 
-const W = 2048, H = 1024;
-const [src, lc] = await Promise.all([loadHeight(), loadLandcover()]);
-const { h, col } = bake(src, lc, W, H);
+const [hm, classTex, layerTex] = await Promise.all([loadHeight(), loadLandcover(), loadTextureArray()]);
+const W = hm.width, H = hm.height;
+const heightTex = new THREE.DataTexture(hm.data, W, H, THREE.RedFormat, THREE.HalfFloatType);
+heightTex.minFilter = heightTex.magFilter = THREE.LinearFilter;
+heightTex.wrapS = THREE.RepeatWrapping;
+heightTex.needsUpdate = true;
 info.textContent = 'drag to rotate, scroll to zoom';
 
-const colorTex = new THREE.DataTexture(col, W, H, THREE.RGBAFormat);
-colorTex.colorSpace = THREE.SRGBColorSpace;
-colorTex.minFilter = colorTex.magFilter = THREE.LinearFilter;
-colorTex.needsUpdate = true;
-const heightTex = new THREE.DataTexture(h, W, H, THREE.RedFormat, THREE.FloatType);
-heightTex.minFilter = heightTex.magFilter = THREE.LinearFilter;
-heightTex.needsUpdate = true;
-
-const mat = new THREE.MeshStandardMaterial({ map: colorTex, roughness: 1, flatShading: false });
+const mat = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0 });
 mat.onBeforeCompile = (sh) => {
-  sh.uniforms.uHeight = { value: heightTex };
-  sh.vertexShader = 'uniform sampler2D uHeight;\n' + sh.vertexShader.replace(
+  Object.assign(sh.uniforms, {
+    uHeight: { value: heightTex }, uClass: { value: classTex }, uLayers: { value: layerTex },
+    uTint: { value: TINT }, uClassSize: { value: new THREE.Vector2(classTex.image.width, classTex.image.height) },
+    uHeightTexel: { value: new THREE.Vector2(1 / W, 1 / H) },
+    uRepeat: { value: TEX_REPEAT },
+  });
+  sh.vertexShader = `uniform sampler2D uHeight; varying vec2 vUvG;\n` + sh.vertexShader.replace(
     '#include <begin_vertex>',
-    `float e = texture2D(uHeight, uv).r;
+    `vUvG = uv;
+     float e = texture2D(uHeight, uv).r;
      float d = max(e, 0.0) * 0.000016;
      vec3 transformed = position + normal * d;`);
+  sh.fragmentShader = `
+    precision highp sampler2DArray;
+    uniform sampler2D uHeight, uClass; uniform sampler2DArray uLayers;
+    uniform vec3 uTint[10]; uniform vec2 uClassSize, uHeightTexel; uniform float uRepeat;
+    varying vec2 vUvG;
+    vec3 srgb(vec3 c) { return pow(c / 255.0, vec3(2.2)); }
+    vec3 waterColor(float e) {
+      if (e >= 0.0) return srgb(vec3(60.0, 130.0, 190.0));
+      float t = clamp(1.0 + e / 6000.0, 0.0, 1.0);
+      return srgb(vec3(20.0 * t + 10.0, 70.0 * t + 30.0, 140.0 * t + 60.0));
+    }
+    vec3 layerColor(int c, vec3 uvw, vec2 dx, vec2 dy) {
+      return textureGrad(uLayers, uvw, dx, dy).rgb * uTint[c];
+    }
+  ` + sh.fragmentShader.replace(
+    '#include <map_fragment>',
+    `{
+      float e = texture2D(uHeight, vUvG).r;
+      vec2 tuv = vUvG * vec2(uRepeat, uRepeat * 0.5);
+      vec2 dx = dFdx(tuv), dy = dFdy(tuv);
+      // Manual bilinear blend of nearest-sampled class ids -> soft biome borders
+      vec2 p = vUvG * uClassSize - 0.5;
+      vec2 ip = floor(p), f = p - ip;
+      vec3 col = vec3(0.0);
+      for (int k = 0; k < 4; k++) {
+        vec2 o = vec2(float(k & 1), float(k >> 1));
+        float w = (o.x < 0.5 ? 1.0 - f.x : f.x) * (o.y < 0.5 ? 1.0 - f.y : f.y);
+        int c = int(texture2D(uClass, (ip + o + 0.5) / uClassSize).r * 255.0 + 0.5);
+        col += w * (c == 0 ? waterColor(e) : layerColor(c, vec3(tuv, float(c)), dx, dy));
+      }
+      // mountains: rock above ~1500 m, snow caps above ~5000 m
+      float rk = smoothstep(1500.0, 3200.0, e), sn = smoothstep(5000.0, 6200.0, e);
+      col = mix(col, layerColor(9, vec3(tuv, 9.0), dx, dy), rk);
+      col = mix(col, layerColor(7, vec3(tuv, 7.0), dx, dy), sn);
+      // sea: below the coastline elevation decides, whatever the class map says
+      col = mix(col, waterColor(min(e, -1.0)), 1.0 - smoothstep(-40.0, 5.0, e));
+      // hillshade from the height map (light from the north-west, fixed to the map)
+      float hE = texture2D(uHeight, vUvG + vec2(uHeightTexel.x, 0.0)).r;
+      float hW = texture2D(uHeight, vUvG - vec2(uHeightTexel.x, 0.0)).r;
+      float hN = texture2D(uHeight, vUvG + vec2(0.0, uHeightTexel.y)).r;
+      float hS = texture2D(uHeight, vUvG - vec2(0.0, uHeightTexel.y)).r;
+      float shade = clamp(1.0 + ((hE - hW) - (hN - hS)) * 0.0003 * step(0.0, e), 0.55, 1.45);
+      diffuseColor.rgb = col * shade;
+    }`);
 };
 const globe = new THREE.Mesh(new THREE.SphereGeometry(1, 256, 128), mat);
 globe.rotation.y = -Math.PI / 2;
@@ -114,6 +160,11 @@ const pivot = new THREE.Group();
 pivot.add(globe);
 scene.add(pivot);
 const controls = new GlobeControls(camera, renderer.domElement, pivot);
+{ // optional view override for testing: ?z=1.4&lon=10&lat=48
+  const q = new URLSearchParams(location.search);
+  if (q.has('z')) camera.position.z = +q.get('z');
+  pivot.quaternion.setFromEuler(new THREE.Euler(((+q.get('lat') || 0) * Math.PI) / 180, (-(+q.get('lon') || 0) * Math.PI) / 180, 0, 'XYZ'));
+}
 
 // Atmosphere
 scene.add(new THREE.Mesh(
