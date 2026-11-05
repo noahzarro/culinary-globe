@@ -3,7 +3,7 @@ import { TYPES } from './models.js';
 
 // Scatters the procedural models over the globe by land-cover class + elevation, as InstancedMesh
 // objects grouped in lon/lat cells so only cells near the camera are drawn.
-const WATER = 0, FOREST = 1, SHRUB = 2, GRASS = 3, FARM = 4;
+const WATER = 0, FOREST = 1, SHRUB = 2, GRASS = 3, FARM = 4, DESERT = 8;
 const CELL = 12;                 // degrees
 const CANDIDATES = 900000;       // random surface samples; density = acceptance prob per type
 export const SHOW_BELOW = 1.65;         // camera distance below which decor is drawn
@@ -100,6 +100,9 @@ export function createDecor(parent, { cls, cw, ch, hgt, hw, hh }) {
         if (p < 0.04) place('grass', lon, lat, e);
         else if (p < 0.0425) herd('sheep', lon, lat, 3 + ((rnd() * 5) | 0));
         break;
+      case DESERT: // very few camel herds
+        if (e < 3000 && a < 48 && p < 0.00015) herd('camel', lon, lat, 2 + ((rnd() * 3) | 0), 0.4);
+        break;
     }
   }
 
@@ -165,7 +168,7 @@ export function createDecor(parent, { cls, cw, ch, hgt, hw, hh }) {
         const b = 0.82 + rnd() * 0.3; // per-instance brightness variation
         mesh.setColorAt(i, col.setRGB(b, b, b));
       });
-      if (type === 'sheep') anim.push(makeRoamer(mesh, mats));
+      if (type === 'sheep' || type === 'camel') anim.push(makeRoamer(mesh, mats));
       else mesh.computeBoundingSphere();
       g.add(mesh);
       total += mats.length;

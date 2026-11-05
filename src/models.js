@@ -61,6 +61,19 @@ function bush() {
     part(ico(0.26), 0x7aa044, { pos: [0.22, 0.2, 0.1] }),
   ]);
 }
+function camel() {
+  const body = 0xc49a5a, dark = 0xa87d44, hump = 0xb88a4a, legs = [];
+  for (const x of [-0.3, 0.3]) for (const z of [-0.11, 0.11]) legs.push(part(box(0.08, 0.5, 0.08), dark, { pos: [x, 0.25, z] }));
+  return build([
+    part(box(0.8, 0.34, 0.34), body, { pos: [0, 0.62, 0] }),
+    part(ico(0.16), hump, { pos: [-0.14, 0.88, 0], scl: [1, 1.15, 1] }),
+    part(ico(0.16), hump, { pos: [0.16, 0.88, 0], scl: [1, 1.15, 1] }),
+    part(box(0.12, 0.5, 0.14), body, { pos: [0.44, 0.88, 0], rot: [0, 0, -0.45] }),
+    part(box(0.26, 0.12, 0.12), hump, { pos: [0.6, 1.14, 0] }),
+    part(box(0.06, 0.2, 0.05), dark, { pos: [-0.42, 0.55, 0], rot: [0, 0, 0.3] }),
+    ...legs,
+  ]);
+}
 function sheep() {
   const legs = [];
   for (const x of [-0.17, 0.17]) for (const z of [-0.08, 0.08]) legs.push(part(box(0.05, 0.2, 0.05), 0x3a3530, { pos: [x, 0.1, z] }));
@@ -83,5 +96,5 @@ function boulder() {
 export const TYPES = {
   pine: { geo: pine, scale: 0.012 }, broadleaf: { geo: broadleaf, scale: 0.011 }, palm: { geo: palm, scale: 0.012 },
   grass: { geo: grass, scale: 0.008 }, bush: { geo: bush, scale: 0.006 },
-  sheep: { geo: sheep, scale: 0.005 }, boulder: { geo: boulder, scale: 0.007 },
+  sheep: { geo: sheep, scale: 0.005 }, camel: { geo: camel, scale: 0.010 }, boulder: { geo: boulder, scale: 0.007 },
 };
