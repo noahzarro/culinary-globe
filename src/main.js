@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GlobeControls } from './globeControls.js';
-import { createDecor, SEG_W, SEG_H } from './decor.js';
+import { createDecor, SEG_W, SEG_H, SHOW_BELOW } from './decor.js';
 
 const Z = 3, N = 2 ** Z, T = 256;
 const info = document.getElementById('info');
@@ -161,11 +161,11 @@ const decor = createDecor(globe, { cls: classTex.image.data, cw: classTex.image.
 const pivot = new THREE.Group();
 pivot.add(globe);
 scene.add(pivot);
-const controls = new GlobeControls(camera, renderer.domElement, pivot);
+const controls = new GlobeControls(camera, renderer.domElement, pivot, { min: 1.05, max: SHOW_BELOW - 0.01, maxLat: 80 });
 { // optional view override for testing: ?z=1.4&lon=10&lat=48
   const q = new URLSearchParams(location.search);
-  if (q.has('z')) camera.position.z = +q.get('z');
-  pivot.quaternion.setFromEuler(new THREE.Euler(((+q.get('lat') || 0) * Math.PI) / 180, (-(+q.get('lon') || 0) * Math.PI) / 180, 0, 'XYZ'));
+  camera.position.z = THREE.MathUtils.clamp(q.has('z') ? +q.get('z') : controls.max, controls.min, controls.max);
+  controls.setView(+q.get('lon') || 10, +q.get('lat') || 30);
 }
 
 // Atmosphere

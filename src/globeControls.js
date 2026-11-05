@@ -1,15 +1,16 @@
 import * as THREE from 'three';
 
-// Quaternion trackball: drags rotate `target` around camera-space axes, so there
-// is no polar angle / gimbal lock. Zoom moves the camera along Z.
+// Fixed-orientation globe controls: the view is just (lon, lat), north is always up, no roll/tilt.
+// Drag changes lon (wraps) and lat (clamped to +/- maxLat); zoom moves the camera along Z.
 export class GlobeControls {
-  constructor(camera, dom, target, { min = 1.15, max = 6 } = {}) {
+  constructor(camera, dom, target, { min = 1.05, max = 6, maxLat = 80 } = {}) {
     Object.assign(this, { camera, dom, target, min, max });
+    this.maxLat = (maxLat * Math.PI) / 180;
+    this.lon = 0; this.lat = 0; // radians
     this.vel = new THREE.Vector2();
     this.pointers = new Map();
     this.pinch = 0;
-    this.q = new THREE.Quaternion();
-    this.ax = new THREE.Vector3();
+    this.euler = new THREE.Euler(0, 0, 0, 'XYZ');
     dom.style.touchAction = 'none';
     dom.addEventListener('pointerdown', (e) => {
       dom.setPointerCapture(e.pointerId);
@@ -36,6 +37,7 @@ export class GlobeControls {
       e.preventDefault();
       this.zoom(Math.exp(e.deltaY * 0.001));
     }, { passive: false });
+    this.apply();
   }
 
   span() {
@@ -44,29 +46,49 @@ export class GlobeControls {
   }
 
   zoom(f) {
-    const d = THREE.MathUtils.clamp(this.camera.position.z * f, this.min, this.max);
-    this.camera.position.z = d;
+    this.camera.position.z = THREE.MathUtils.clamp(this.camera.position.z * f, this.min, this.max);
+    this.apply(); // the allowed latitude depends on zoom
+  }
+
+  // Largest |center latitude| such that nothing beyond +/- maxLat is visible: maxLat minus the
+  // angle (seen from the globe center) between the view center and the top/bottom screen edge.
+  latLimit() {
+    const z = this.camera.position.z, a = (this.camera.fov * Math.PI) / 360; // half vertical fov
+    const horizon = Math.acos(1 / z);
+    const s = z * Math.sin(a);
+    const edge = s >= 1 ? horizon : Math.min(horizon, Math.asin(s) - a);
+    return Math.max(0, this.maxLat - edge);
+  }
+
+  setView(lonDeg, latDeg) {
+    this.lon = (lonDeg * Math.PI) / 180;
+    this.lat = (latDeg * Math.PI) / 180;
+    this.apply();
   }
 
   rotate(dx, dy) {
-    // Speed proportional to surface height above the globe so the grabbed point tracks the cursor.
+    // speed proportional to height above the surface so the grabbed point follows the cursor
     const k = ((this.camera.position.z - 1) * 0.9 / this.dom.clientHeight) * 1.2;
     this.vel.set(dx * k, dy * k);
-    this.apply(this.vel.x, this.vel.y);
+    this.step(this.vel.x, this.vel.y);
   }
 
-  apply(ax, ay) {
-    const len = Math.hypot(ax, ay);
-    if (!len) return;
-    // Rotation axis in camera/world space (camera looks down -Z, not rotated).
-    this.ax.set(ay, ax, 0).normalize();
-    this.q.setFromAxisAngle(this.ax, len);
-    this.target.quaternion.premultiply(this.q).normalize();
+  step(dx, dy) {
+    this.lon -= dx;
+    this.lat += dy;
+    this.apply();
+  }
+
+  apply() {
+    this.lon = THREE.MathUtils.euclideanModulo(this.lon + Math.PI, 2 * Math.PI) - Math.PI;
+    const lim = this.latLimit();
+    this.lat = THREE.MathUtils.clamp(this.lat, -lim, lim);
+    this.target.quaternion.setFromEuler(this.euler.set(this.lat, -this.lon, 0));
   }
 
   update() {
     if (this.pointers.size === 0 && this.vel.lengthSq() > 1e-10) {
-      this.apply(this.vel.x, this.vel.y);
+      this.step(this.vel.x, this.vel.y);
       this.vel.multiplyScalar(0.93);
     }
   }

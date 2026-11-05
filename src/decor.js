@@ -6,7 +6,7 @@ import { TYPES } from './models.js';
 const WATER = 0, FOREST = 1, SHRUB = 2, GRASS = 3, FARM = 4;
 const CELL = 12;                 // degrees
 const CANDIDATES = 900000;       // random surface samples; density = acceptance prob per type
-const SHOW_BELOW = 1.65;         // camera distance below which decor is drawn
+export const SHOW_BELOW = 1.65;         // camera distance below which decor is drawn
 const EXAG = 0.000016;           // must match the vertex shader
 const D2R = Math.PI / 180;
 export const SEG_W = 512, SEG_H = 256; // globe mesh segments, shared with main.js
