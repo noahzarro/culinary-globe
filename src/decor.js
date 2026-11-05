@@ -150,7 +150,7 @@ export function createDecor(parent, { cls, cw, ch, hgt, hw, hh }) {
   }
 
   // Build one InstancedMesh per cell and type
-  const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
+  const material = new THREE.MeshLambertMaterial({ vertexColors: true });
   const geos = {};
   const root = new THREE.Group();
   root.visible = false;

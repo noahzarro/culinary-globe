@@ -13,9 +13,12 @@ document.body.append(renderer.domElement);
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.01, 100);
 camera.position.set(0, 0, 3.2);
-const sun = new THREE.DirectionalLight(0xffffff, 2.2);
-sun.position.set(5, 3, 5);
-scene.add(sun, new THREE.AmbientLight(0xa0b0c0, 1.3));
+// Terrain is unlit (hillshade in its shader). Only the models (Lambert) react to this soft light:
+// strong sky/ground fill plus a gentle sun from the north-west, matching the hillshade direction.
+renderer.toneMapping = THREE.NoToneMapping;
+const sun = new THREE.DirectionalLight(0xfff4e0, 1.1);
+sun.position.set(-3, 3, 3);
+scene.add(sun, new THREE.HemisphereLight(0xffffff, 0x9a9484, 2.2));
 
 // Land-cover class ids (see scripts/landcover.py). Texture layer index == class id.
 const LAYERS = ['water', 'forest', 'shrub', 'grass', 'farm', 'urban', 'wetland', 'snow', 'desert', 'rock'];
@@ -96,7 +99,7 @@ heightTex.wrapS = THREE.RepeatWrapping;
 heightTex.needsUpdate = true;
 info.textContent = 'drag to rotate, scroll to zoom';
 
-const mat = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0 });
+const mat = new THREE.MeshBasicMaterial();
 mat.onBeforeCompile = (sh) => {
   Object.assign(sh.uniforms, {
     uHeight: { value: heightTex }, uClass: { value: classTex }, uLayers: { value: layerTex },
@@ -151,7 +154,15 @@ mat.onBeforeCompile = (sh) => {
       float hW = texture2D(uHeight, vUvG - vec2(uHeightTexel.x, 0.0)).r;
       float hN = texture2D(uHeight, vUvG + vec2(0.0, uHeightTexel.y)).r;
       float hS = texture2D(uHeight, vUvG - vec2(0.0, uHeightTexel.y)).r;
-      float shade = clamp(1.0 + ((hE - hW) - (hN - hS)) * 0.0003 * step(0.0, e), 0.55, 1.45);
+      // slope in real units (meters per meter), vertically exaggerated, light from the north-west
+      float lat = (vUvG.y - 0.5) * 3.14159265;
+      float dxm = 2.0 * 111320.0 * cos(lat) * 360.0 * uHeightTexel.x + 1.0;
+      float dym = 2.0 * 111320.0 * 180.0 * uHeightTexel.y;
+      float EX = 6.0;
+      vec3 n = normalize(vec3(-(hE - hW) / dxm * EX, -(hN - hS) / dym * EX, 1.0));
+      vec3 L = normalize(vec3(-0.6, 0.6, 0.55));
+      float lit = dot(n, L) / dot(vec3(0.0, 0.0, 1.0), L);   // 1.0 on flat ground
+      float shade = mix(1.0, clamp(lit, 0.45, 1.55), step(0.0, e));
       diffuseColor.rgb = col * shade;
     }`);
 };
@@ -164,22 +175,58 @@ scene.add(pivot);
 const controls = new GlobeControls(camera, renderer.domElement, pivot, { min: 1.05, max: SHOW_BELOW - 0.01, maxLat: 80 });
 { // optional view override for testing: ?z=1.4&lon=10&lat=48
   const q = new URLSearchParams(location.search);
-  camera.position.z = THREE.MathUtils.clamp(q.has('z') ? +q.get('z') : controls.max, controls.min, controls.max);
+  camera.position.z = q.has('free') ? +q.get('z') : THREE.MathUtils.clamp(q.has('z') ? +q.get('z') : controls.max, controls.min, controls.max); // ?free skips the zoom clamp (debug)
   controls.setView(+q.get('lon') || 10, +q.get('lat') || 30);
 }
 
-// Atmosphere
-scene.add(new THREE.Mesh(
-  new THREE.SphereGeometry(1.04, 64, 32),
-  new THREE.ShaderMaterial({
-    transparent: true, side: THREE.BackSide, blending: THREE.AdditiveBlending, depthWrite: false,
-    vertexShader: 'varying vec3 n;void main(){n=normalize(normalMatrix*normal);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-    fragmentShader: 'varying vec3 n;void main(){float i=pow(0.7-n.z,3.);gl_FragColor=vec4(.4,.6,1.,1.)*i;}',
-  })));
+// Atmosphere: a glow quad behind the globe, facing the camera (which always looks down -Z).
+// Each frame it is scaled so its bright inner edge sits on the globe's projected silhouette and it
+// fades out over GLOW_WIDTH. The globe (and its mountains) occlude it, so nothing can intersect.
+const GLOW_PLANE_Z = -1.5, GLOW_WIDTH = 0.16; // width as a fraction of the globe radius, at the silhouette
+const glowMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uIn: { value: 1 }, uOut: { value: 1.2 } },
+  vertexShader: 'varying vec2 vP;void main(){vP=(modelMatrix*vec4(position,1.)).xy;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader: `varying vec2 vP; uniform float uIn, uOut;
+    void main(){
+      float t = clamp((uOut - length(vP)) / (uOut - uIn), 0.0, 1.0);
+      float g = pow(t, 2.2);
+      gl_FragColor = vec4(mix(vec3(0.25, 0.5, 1.0), vec3(0.65, 0.82, 1.0), g) * g, 1.0);
+    }`,
+});
+const glow = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), glowMat);
+glow.position.z = GLOW_PLANE_Z;
+glow.renderOrder = -0.5;
+scene.add(glow);
+function updateGlow() {
+  const d = camera.position.z, depth = d - GLOW_PLANE_Z;
+  const plane = (r) => depth * Math.tan(Math.asin(Math.min(0.999, r / d))); // radius r seen on the glow plane
+  const rIn = plane(1.0), rOut = plane(1.0 + GLOW_WIDTH);
+  glowMat.uniforms.uIn.value = rIn;
+  glowMat.uniforms.uOut.value = rOut;
+  glow.scale.setScalar(rOut * 1.02); // plane is 2 wide, so half-size == scale
+}
+
+// Stars: a few hundred points on a distant sphere
+{
+  const N = 700, pos = new Float32Array(N * 3), colr = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) {
+    const u = Math.random() * 2 - 1, a = Math.random() * Math.PI * 2, r = Math.sqrt(1 - u * u);
+    pos.set([r * Math.cos(a) * 60, u * 60, r * Math.sin(a) * 60], i * 3);
+    const br = 0.35 + Math.random() * 0.65, warm = Math.random();
+    colr.set([br, br * (0.9 + 0.1 * warm), br * (1 - 0.15 * warm)], i * 3);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(colr, 3));
+  const stars = new THREE.Points(g, new THREE.PointsMaterial({ size: 1.6, sizeAttenuation: false, vertexColors: true, depthWrite: false }));
+  stars.renderOrder = -1;
+  scene.add(stars);
+}
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
 });
-renderer.setAnimationLoop(() => { controls.update(); decor.update(camera); renderer.render(scene, camera); });
+renderer.setAnimationLoop(() => { controls.update(); updateGlow(); decor.update(camera); renderer.render(scene, camera); });

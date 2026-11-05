@@ -16,7 +16,17 @@ function part(geo, color, { pos = [0, 0, 0], rot = [0, 0, 0], scl = [1, 1, 1] } 
   g.setAttribute('color', new THREE.BufferAttribute(a, 3));
   return g;
 }
-const build = (parts) => mergeGeometries(parts);
+// merge + fake ambient occlusion: darken vertex colors toward the ground
+const build = (parts) => {
+  const g = mergeGeometries(parts), p = g.attributes.position, c = g.attributes.color;
+  let top = 0;
+  for (let i = 0; i < p.count; i++) top = Math.max(top, p.getY(i));
+  for (let i = 0; i < p.count; i++) {
+    const k = 0.82 + 0.18 * Math.min(1, Math.max(0, p.getY(i)) / (top * 0.7 || 1));
+    c.setXYZ(i, c.getX(i) * k, c.getY(i) * k, c.getZ(i) * k);
+  }
+  return g;
+};
 const cyl = (r0, r1, h, seg = 6) => new THREE.CylinderGeometry(r0, r1, h, seg);
 const cone = (r, h, seg = 6) => new THREE.ConeGeometry(r, h, seg);
 const box = (x, y, z) => new THREE.BoxGeometry(x, y, z);
