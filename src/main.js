@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GlobeControls } from './globeControls.js';
+import { createRails } from './rails.js';
 import { createCitySelector } from './cities.js';
 import { createDecor, SEG_W, SEG_H, SHOW_BELOW } from './decor.js';
 
@@ -226,6 +227,7 @@ function updateGlow() {
   scene.add(stars);
 }
 
+const rails = await createRails({ globe, decor, baseUrl: import.meta.env.BASE_URL });
 const selector = SELECT_MODE ? await createCitySelector({ globe, camera, renderer, decor, baseUrl: import.meta.env.BASE_URL }) : null;
 
 addEventListener('resize', () => {
@@ -233,4 +235,4 @@ addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
 });
-renderer.setAnimationLoop(() => { controls.update(); updateGlow(); if (SELECT_MODE) selector.update(); else decor.update(camera); renderer.render(scene, camera); });
+renderer.setAnimationLoop(() => { controls.update(); updateGlow(); rails.update(performance.now() / 1000); if (SELECT_MODE) selector.update(); else decor.update(camera); renderer.render(scene, camera); });
