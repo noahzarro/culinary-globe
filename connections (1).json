@@ -1,0 +1,372 @@
+{
+ "version": 2,
+ "connections": [
+  {
+   "a": 1159150037,
+   "b": 1159151471,
+   "type": "ferry",
+   "aName": "Marseille",
+   "bName": "Algiers"
+  },
+  {
+   "a": 1159151579,
+   "b": 1159151255,
+   "type": "rail",
+   "aName": "Istanbul",
+   "bName": "Ankara"
+  },
+  {
+   "a": 1159151303,
+   "b": 1159151523,
+   "type": "rail",
+   "aName": "Pyongyang",
+   "bName": "Seoul"
+  },
+  {
+   "a": 1159151605,
+   "b": 1159151567,
+   "type": "ferry",
+   "aName": "Shanghai",
+   "bName": "Taipei"
+  },
+  {
+   "a": 1159151703,
+   "b": 1159151623,
+   "type": "ferry",
+   "aName": "Auckland",
+   "bName": "Sydney"
+  },
+  {
+   "a": 1159151623,
+   "b": 1159150663,
+   "type": "ferry",
+   "aName": "Sydney",
+   "bName": "Port Moresby"
+  },
+  {
+   "a": 1159150577,
+   "b": 1159150663,
+   "type": "ferry",
+   "aName": "Dili",
+   "bName": "Port Moresby"
+  },
+  {
+   "a": 1159151339,
+   "b": 1159150577,
+   "type": "ferry",
+   "aName": "Surabaya",
+   "bName": "Dili"
+  },
+  {
+   "a": 1159151627,
+   "b": 1159151307,
+   "type": "ferry",
+   "aName": "Singapore",
+   "bName": "Medan"
+  },
+  {
+   "a": 1159151429,
+   "b": 1159150655,
+   "type": "road",
+   "aName": "Patna",
+   "bName": "Kathmandu"
+  },
+  {
+   "a": 1159151551,
+   "b": 1159151287,
+   "type": "rail",
+   "aName": "Tehran",
+   "bName": "Karachi"
+  },
+  {
+   "a": 1159150957,
+   "b": 1159151203,
+   "type": "road",
+   "aName": "Beirut",
+   "bName": "Jerusalem"
+  },
+  {
+   "a": 1159151603,
+   "b": 1159151203,
+   "type": "road",
+   "aName": "Cairo",
+   "bName": "Jerusalem"
+  },
+  {
+   "a": 1159151603,
+   "b": 1159151275,
+   "type": "road",
+   "aName": "Cairo",
+   "bName": "Khartoum"
+  },
+  {
+   "a": 1159151421,
+   "b": 1159151125,
+   "type": "road",
+   "aName": "Mashhad",
+   "bName": "Kandahar"
+  },
+  {
+   "a": 1159151561,
+   "b": 1159151125,
+   "type": "road",
+   "aName": "Kabul",
+   "bName": "Kandahar"
+  },
+  {
+   "a": 1159150647,
+   "b": 1159151125,
+   "type": "road",
+   "aName": "Multan",
+   "bName": "Kandahar"
+  },
+  {
+   "a": 1159151561,
+   "b": 1159150609,
+   "type": "road",
+   "aName": "Kabul",
+   "bName": "Dushanbe"
+  },
+  {
+   "a": 1159150719,
+   "b": 1159151431,
+   "type": "ferry",
+   "aName": "Colombo",
+   "bName": "Chennai"
+  },
+  {
+   "a": 1159151127,
+   "b": 1159151253,
+   "type": "road",
+   "aName": "Phnom Penh",
+   "bName": "Ho Chi Minh City"
+  },
+  {
+   "a": 1159151253,
+   "b": 1159149351,
+   "type": "rail",
+   "aName": "Ho Chi Minh City",
+   "bName": "Da Nang"
+  },
+  {
+   "a": 1159151251,
+   "b": 1159149351,
+   "type": "rail",
+   "aName": "Hanoi",
+   "bName": "Da Nang"
+  },
+  {
+   "a": 1159151605,
+   "b": 1159149927,
+   "type": "ferry",
+   "aName": "Shanghai",
+   "bName": "Fukuoka"
+  },
+  {
+   "a": 1159149351,
+   "b": 1159151525,
+   "type": "ferry",
+   "aName": "Da Nang",
+   "bName": "Manila"
+  },
+  {
+   "a": 1159150727,
+   "b": 1159151525,
+   "type": "ferry",
+   "aName": "Davao",
+   "bName": "Manila"
+  },
+  {
+   "a": 1159150843,
+   "b": 1159150727,
+   "type": "ferry",
+   "aName": "Makassar",
+   "bName": "Davao"
+  },
+  {
+   "a": 1159150843,
+   "b": 1159151339,
+   "type": "ferry",
+   "aName": "Makassar",
+   "bName": "Surabaya"
+  },
+  {
+   "a": 1159151467,
+   "b": 1159151179,
+   "type": "road",
+   "aName": "Dhaka",
+   "bName": "Naypyidaw"
+  },
+  {
+   "a": 1159149407,
+   "b": 1159151179,
+   "type": "road",
+   "aName": "Chiang Mai",
+   "bName": "Naypyidaw"
+  },
+  {
+   "a": 1159151223,
+   "b": 1159151219,
+   "type": "rail",
+   "aName": "Seattle",
+   "bName": "Minneapolis"
+  },
+  {
+   "a": 1159151225,
+   "b": 1159151235,
+   "type": "rail",
+   "aName": "Phoenix",
+   "bName": "Dallas"
+  },
+  {
+   "a": 1159151487,
+   "b": 1159151347,
+   "type": "ferry",
+   "aName": "Miami",
+   "bName": "Havana"
+  },
+  {
+   "a": 1159150853,
+   "b": 1159150583,
+   "type": "road",
+   "aName": "San Salvador",
+   "bName": "Tegucigalpa"
+  },
+  {
+   "a": 1159150583,
+   "b": 1159150623,
+   "type": "road",
+   "aName": "Tegucigalpa",
+   "bName": "Managua"
+  },
+  {
+   "a": 1159150849,
+   "b": 1159150623,
+   "type": "road",
+   "aName": "San José",
+   "bName": "Managua"
+  },
+  {
+   "a": 1159150849,
+   "b": 1159150667,
+   "type": "road",
+   "aName": "San José",
+   "bName": "Panama City"
+  },
+  {
+   "a": 1159151601,
+   "b": 1159150847,
+   "type": "road",
+   "aName": "Bogota",
+   "bName": "Quito"
+  },
+  {
+   "a": 1159151511,
+   "b": 1159150847,
+   "type": "road",
+   "aName": "Lima",
+   "bName": "Quito"
+  },
+  {
+   "a": 1159151511,
+   "b": 1159151133,
+   "type": "road",
+   "aName": "Lima",
+   "bName": "La Paz"
+  },
+  {
+   "a": 1159151601,
+   "b": 1159151493,
+   "type": "road",
+   "aName": "Bogota",
+   "bName": "Caracas"
+  },
+  {
+   "a": 1159149307,
+   "b": 1159151493,
+   "type": "ferry",
+   "aName": "Port-of-Spain",
+   "bName": "Caracas"
+  },
+  {
+   "a": 1159149307,
+   "b": 1159151441,
+   "type": "ferry",
+   "aName": "Port-of-Spain",
+   "bName": "Belém"
+  },
+  {
+   "a": 1159151451,
+   "b": 1159151441,
+   "type": "road",
+   "aName": "Fortaleza",
+   "bName": "Belém"
+  },
+  {
+   "a": 1159150855,
+   "b": 1159151493,
+   "type": "ferry",
+   "aName": "Kingston",
+   "bName": "Caracas"
+  },
+  {
+   "a": 1159151401,
+   "b": 1159151493,
+   "type": "ferry",
+   "aName": "Santo Domingo",
+   "bName": "Caracas"
+  },
+  {
+   "a": 1159150855,
+   "b": 1159151487,
+   "type": "ferry",
+   "aName": "Kingston",
+   "bName": "Miami"
+  },
+  {
+   "a": 1159151627,
+   "b": 1159151599,
+   "type": "ferry",
+   "aName": "Singapore",
+   "bName": "Jakarta"
+  }
+ ],
+ "deleted": [
+  {
+   "id": 1159146977,
+   "name": "Haikou"
+  },
+  {
+   "id": 1159151209,
+   "name": "Nicosia"
+  },
+  {
+   "id": 1159151309,
+   "name": "Dublin"
+  },
+  {
+   "id": 1159151415,
+   "name": "Tripoli"
+  },
+  {
+   "id": 1159150807,
+   "name": "Amman"
+  },
+  {
+   "id": 1159151269,
+   "name": "Damascus"
+  },
+  {
+   "id": 1159150589,
+   "name": "Port-au-Prince"
+  },
+  {
+   "id": 1159150801,
+   "name": "Padang"
+  },
+  {
+   "id": 1159150839,
+   "name": "Palembang"
+  }
+ ]
+}
