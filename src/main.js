@@ -99,7 +99,33 @@ async function loadHeight() {
   return { data: h, width: c.width, height: c.height };
 }
 
-const [hm, classTex, layerTex] = await Promise.all([loadHeight(), loadLandcover(), loadTextureArray()]);
+// Rails are painted into the terrain: scripts/rail_tiles.py stores a distance field of all tracks (signed lateral distance + sleeper phase)
+// in small tiles of one atlas, only where track is. The shader below rebuilds ballast bed, sleepers and the two rails from it, anti-aliased
+// for the current zoom. rails_tiles.json says which world tile sits in which atlas cell, rails_tiles.bin.gz holds the pixels (gzip, raw RGBA).
+async function loadRailTiles() {
+  const base = import.meta.env.BASE_URL, meta = await (await fetch(base + 'rails_tiles.json')).json();
+  const n = meta.tiles.length, W = meta.cols * meta.cell, H = meta.rows * meta.cell;
+  let data = new Uint8Array(4);                                       // 1 empty texel when there is no track
+  if (n) {
+    const res = await fetch(base + 'rails_tiles.bin.gz');
+    const stream = res.headers.get('content-encoding') ? res.body : res.body.pipeThrough(new DecompressionStream('gzip'));
+    data = new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+  const atlas = new THREE.DataTexture(data, n ? W : 1, n ? H : 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+  atlas.colorSpace = THREE.NoColorSpace;                              // data, not colour
+  atlas.minFilter = atlas.magFilter = THREE.LinearFilter; atlas.generateMipmaps = false;
+  atlas.wrapS = atlas.wrapT = THREE.ClampToEdgeWrapping; atlas.needsUpdate = true;
+  const gw = meta.res[0] / meta.tile, gh = meta.res[1] / meta.tile, idx = new Uint16Array(gw * gh * 2);   // (atlas column + 1, atlas row) per world tile, 0 = no track
+  meta.tiles.forEach(([tx, ty], i) => {
+    const o = (ty * gw + tx) * 2;
+    idx[o] = THREE.DataUtils.toHalfFloat((i % meta.cols) + 1); idx[o + 1] = THREE.DataUtils.toHalfFloat(Math.floor(i / meta.cols));
+  });
+  const index = new THREE.DataTexture(idx, gw, gh, THREE.RGFormat, THREE.HalfFloatType);
+  index.minFilter = index.magFilter = THREE.NearestFilter; index.needsUpdate = true;
+  return { meta, atlas, index, size: new THREE.Vector2(n ? W : 1, n ? H : 1) };
+}
+
+const [hm, classTex, layerTex, rail] = await Promise.all([loadHeight(), loadLandcover(), loadTextureArray(), loadRailTiles()]);
 const W = hm.width, H = hm.height;
 const heightTex = new THREE.DataTexture(hm.data, W, H, THREE.RedFormat, THREE.HalfFloatType);
 heightTex.minFilter = heightTex.magFilter = THREE.LinearFilter;
@@ -114,6 +140,10 @@ mat.onBeforeCompile = (sh) => {
     uTint: { value: TINT }, uClassSize: { value: new THREE.Vector2(classTex.image.width, classTex.image.height) },
     uHeightTexel: { value: new THREE.Vector2(1 / W, 1 / H) },
     uRepeat: { value: TEX_REPEAT },
+    uRailAtlas: { value: rail.atlas }, uRailIdx: { value: rail.index }, uRailRes: { value: new THREE.Vector2(...rail.meta.res) }, uRailAtlasSize: { value: rail.size },
+    uRailTile: { value: rail.meta.tile }, uRailPad: { value: rail.meta.pad }, uRailCell: { value: rail.meta.cell }, uRailRange: { value: rail.meta.range }, uRailOn: { value: TOOL_MODE ? 0 : 1 },   // the tool modes show abstract lines instead of tracks
+    uRailDims: { value: new THREE.Vector4(rail.meta.dims.bed, rail.meta.dims.gauge, rail.meta.dims.rail, rail.meta.dims.gap) },
+    uRailDims2: { value: new THREE.Vector2(rail.meta.dims.sleeperLen, rail.meta.dims.sleeper) },
   });
   sh.vertexShader = `uniform sampler2D uHeight; varying vec2 vUvG;\n` + sh.vertexShader.replace(
     '#include <begin_vertex>',
@@ -125,6 +155,10 @@ mat.onBeforeCompile = (sh) => {
     precision highp sampler2DArray;
     uniform sampler2D uHeight, uClass; uniform sampler2DArray uLayers;
     uniform vec3 uTint[11]; uniform vec2 uClassSize, uHeightTexel; uniform float uRepeat;
+    uniform sampler2D uRailAtlas, uRailIdx; uniform vec2 uRailRes, uRailAtlasSize, uRailDims2; uniform vec4 uRailDims;
+    uniform float uRailTile, uRailPad, uRailCell, uRailRange, uRailOn;
+    // share of a pixel (width pk) covered by a band of width w whose centre is x away from the pixel centre (all in km)
+    float band(float x, float w, float pk) { return clamp((min(x + 0.5 * pk, 0.5 * w) - max(x - 0.5 * pk, -0.5 * w)) / pk, 0.0, 1.0); }
     varying vec2 vUvG;
     vec3 srgb(vec3 c) { return pow(c / 255.0, vec3(2.2)); }
     vec3 waterColor(float e) {
@@ -158,6 +192,27 @@ mat.onBeforeCompile = (sh) => {
       col = mix(col, layerColor(7, vec3(tuv, 7.0), dx, dy), sn);
       // sea: below the coastline elevation decides, whatever the class map says
       col = mix(col, waterColor(min(e, -1.0)), 1.0 - smoothstep(-40.0, 5.0, e));
+      // rails (distance-field tiles from scripts/rail_tiles.py): world pixel -> tile -> atlas cell -> distance + phase -> bed, sleepers, rails
+      vec2 rp = vec2(vUvG.x * uRailRes.x, (1.0 - vUvG.y) * uRailRes.y);
+      float rlat = (vUvG.y - 0.5) * 3.14159265;
+      vec2 kmPx = vec2(2.0 * 3.14159265 * 6371.0 / uRailRes.x * cos(rlat), 3.14159265 * 6371.0 / uRailRes.y);   // km per world pixel
+      float pk = max(length(dFdx(rp) * kmPx), length(dFdy(rp) * kmPx)) + 1e-3;                                  // km per screen pixel
+      vec2 rtile = floor(rp / uRailTile);
+      vec2 rcell = texelFetch(uRailIdx, ivec2(mod(rtile.x, uRailRes.x / uRailTile), clamp(rtile.y, 0.0, uRailRes.y / uRailTile - 1.0)), 0).rg;
+      if (rcell.x > 0.5 && uRailOn > 0.5) {
+        vec4 rt = textureLod(uRailAtlas, ((rcell - vec2(1.0, 0.0)) * uRailCell + (rp - rtile * uRailTile + uRailPad)) / uRailAtlasSize, 0.0);
+        float d = rt.r * uRailRange;
+        float gap = uRailDims.w, ph = atan(rt.b * 2.0 - 1.0, rt.g * 2.0 - 1.0) / 6.2831853;      // sleeper position in gaps along the track
+        float fc = (fract(ph - 0.5 * uRailDims2.y / gap + 0.5) - 0.5) * gap;                      // km from the nearest sleeper centre
+        float bed = band(d, uRailDims.x, pk);
+        float rails = band(d - 0.5 * uRailDims.y, uRailDims.z, pk) + band(d + 0.5 * uRailDims.y, uRailDims.z, pk);
+        float across = band(d, uRailDims2.x, pk);
+        float slp = mix(band(fc, uRailDims2.y, pk), uRailDims2.y / gap, smoothstep(0.3, 0.8, pk / gap)) * across;
+        vec3 tc = srgb(vec3(155.0, 143.0, 128.0));
+        tc = mix(tc, srgb(vec3(90.0, 70.0, 50.0)), clamp(slp / max(bed, 1e-3), 0.0, 1.0));
+        tc = mix(tc, srgb(vec3(201.0, 204.0, 212.0)), clamp(rails / max(bed, 1e-3), 0.0, 1.0));
+        col = mix(col, tc, bed);
+      }
       // hillshade from the height map (light from the north-west, fixed to the map)
       float hE = texture2D(uHeight, vUvG + vec2(uHeightTexel.x, 0.0)).r;
       float hW = texture2D(uHeight, vUvG - vec2(uHeightTexel.x, 0.0)).r;
@@ -178,7 +233,8 @@ mat.onBeforeCompile = (sh) => {
 const globe = new THREE.Mesh(new THREE.SphereGeometry(1, SEG_W, SEG_H), mat);
 globe.rotation.y = -Math.PI / 2;
 const cityList = await (await fetch(import.meta.env.BASE_URL + 'cities.json')).json();
-const decor = createDecor(globe, { cls: classTex.image.data, cw: classTex.image.width, ch: classTex.image.height, hgt: hm.data, hw: W, hh: H, avoid: cityList });
+const railCurves = (await (await fetch(import.meta.env.BASE_URL + 'connections.json')).json()).connections.filter((c) => c.type === 'rail' && c.curve).map((c) => c.curve);
+const decor = createDecor(globe, { cls: classTex.image.data, cw: classTex.image.width, ch: classTex.image.height, hgt: hm.data, hw: W, hh: H, avoid: cityList, rails: railCurves });
 const buildings = await (await fetch(import.meta.env.BASE_URL + 'buildings.json')).json();
 const cityModels = createCityModels({ globe, decor, cities: cityList, buildings });
 cityModels.root.visible = !(SELECT_MODE || NETWORK_MODE || ROUTES_MODE);   // the tool modes show city dots instead

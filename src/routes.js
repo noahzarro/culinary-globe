@@ -18,7 +18,9 @@ const STATUS = { ok: ['✓', '#58d68d'], warn: ['⚠', '#f5b041'], failed: ['✕
 
 export async function createRoutesViewer({ globe, camera, renderer, decor, controls, baseUrl }) {
   const get = (f) => fetch(baseUrl + f).then((r) => r.json());
-  const [cities, { connections }, rails, grids] = await Promise.all([get('cities.json'), get('connections.json'), get('rails.json'), get('ferry-grids.json').catch(() => ({}))]);
+  const [cities, { connections: all }, grids] = await Promise.all([get('cities.json'), get('connections.json'), get('ferry-grids.json').catch(() => ({}))]);
+  const rails = { routes: all.filter((c) => c.src === 'ne') };                // automatic Natural Earth rails: shown as their own layer
+  const connections = all.filter((c) => c.src !== 'ne');
   const n = cities.length, byId = new Map(cities.map((c, i) => [c.id, i]));
 
   const unit = (lon, lat) => {

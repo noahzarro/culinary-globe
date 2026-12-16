@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { TYPES } from './models.js';
+import { sampleCurve } from './curve.js';
 
 // Scatters the procedural models over the globe by land-cover class + elevation, as InstancedMesh
 // objects grouped in lon/lat cells so only cells near the camera are drawn.
@@ -20,7 +21,7 @@ function rngFrom(seed) {
   };
 }
 
-export function createDecor(parent, { cls, cw, ch, hgt, hw, hh, avoid = [] }) {
+export function createDecor(parent, { cls, cw, ch, hgt, hw, hh, avoid = [], rails = [] }) {
   const rnd = rngFrom(1234);
   const cols = 360 / CELL, rows = 180 / CELL;
   const cells = new Map(); // cell index -> { type -> matrices[] }
@@ -55,6 +56,27 @@ export function createDecor(parent, { cls, cw, ch, hgt, hw, hh, avoid = [] }) {
   const avoidDirs = avoid.map((c) => { const phi = ((c.lon + 180) / 360) * 2 * Math.PI, th = Math.PI / 2 - c.lat * D2R; return new THREE.Vector3(-Math.cos(phi) * Math.sin(th), Math.cos(th), Math.sin(phi) * Math.sin(th)); });
   const nearCity = (v, len) => avoidDirs.some((a) => v.dot(a) > cosR * len);
 
+  // rails are a blocking zone too: the ballast bed is RAIL_HALF_KM wide on each side, plus the radius of the model. The rail curves are
+  // sampled into a lon/lat grid (cells of 0.5 degrees), a model is rejected if a track point is closer than its clearance.
+  const RAIL_HALF_KM = 11.5, GRID = 0.5, railGrid = new Map();
+  for (const c of rails) for (const [lo, la] of sampleCurve(c, 0.0006)) {
+    const key = Math.floor((la + 90) / GRID) * 1000 + Math.floor((((lo + 180) % 360) + 360) % 360 / GRID);
+    (railGrid.get(key) || railGrid.set(key, []).get(key)).push(lo, la);
+  }
+  const nearRail = (lon, lat, radiusKm) => {
+    const clear = (RAIL_HALF_KM + radiusKm) / 111.195, k = Math.max(0.1, Math.cos(lat * D2R)), ci = Math.floor((la2i(lat))), cj = Math.floor((((lon + 180) % 360) + 360) % 360 / GRID);
+    for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+      const pts = railGrid.get((ci + di) * 1000 + ((cj + dj + 360 / GRID) % (360 / GRID)));
+      if (!pts) continue;
+      for (let n = 0; n < pts.length; n += 2) {
+        let dl = Math.abs(pts[n] - lon); if (dl > 180) dl = 360 - dl;
+        if (dl * k < clear && Math.abs(pts[n + 1] - lat) < clear && Math.hypot(dl * k, pts[n + 1] - lat) < clear) return true;
+      }
+    }
+    return false;
+  };
+  const la2i = (lat) => (lat + 90) / GRID;
+
   const qUp = new THREE.Quaternion(), qYaw = new THREE.Quaternion(), pos = new THREE.Vector3();
   const up = new THREE.Vector3(0, 1, 0), mat = new THREE.Matrix4(), scl = new THREE.Vector3();
   function place(type, lon, lat, e, size = 1, sink = 0.0003) {
@@ -66,7 +88,7 @@ export function createDecor(parent, { cls, cw, ch, hgt, hw, hh, avoid = [] }) {
     pos.multiplyScalar(r);
     const s = TYPES[type].scale * size * (0.75 + 0.5 * rnd());
     mat.compose(pos, qUp.multiply(qYaw), scl.set(s, s, s));
-    if (nearCity(pos, r)) return;                          // after all random draws, so the rest of the world stays the same
+    if (nearCity(pos, r) || nearRail(lon, lat, 0.3 * s * 6371)) return;                          // after all random draws, so the rest of the world stays the same
     const key = Math.floor((lat + 90) / CELL) * cols + Math.floor((lon + 180) / CELL);
     let cell = cells.get(key);
     if (!cell) cells.set(key, (cell = {}));

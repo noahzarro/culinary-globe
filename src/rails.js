@@ -1,13 +1,13 @@
 import * as THREE from 'three';
+import { sampleCurve } from './curve.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
-// Railway lines (public/rails.json from scripts/rails.py): ballast bed + two rails as one ribbon mesh,
-// instanced sleepers, and animated trains that shuttle back and forth along every route.
+// Trains on the smooth rail curves (rail connections of public/connections.json, `curve` = chain of cubic Beziers in lon/lat,
+// see scripts/conn_curve.py). The track itself is part of the terrain texture (scripts/rail_tiles.py, shader in main.js);
+// here only the animated trains shuttle back and forth along every rail connection.
 const D2R = Math.PI / 180;
-const STEP = 0.0008;      // sampling step along the track (globe radius = 1)
-const LIFT = 0.0005;      // track height above the terrain surface
-const GAUGE = 0.0016, RAIL_W = 0.00035, BED_W = 0.0036;
-const SLEEPER_GAP = 0.0012, SLEEPER_LEN = 0.0030;
+const STEP = 0.0008;      // sampling step along the curve (globe radius = 1)
+const LIFT = 0.0002;      // train height above the terrain surface
 const TRAIN_SPEED = 0.012;      // radians of arc per second
 const CAR_GAP = 0.0072, CARS = 3; // loco + 2 cars
 
@@ -30,7 +30,8 @@ const carGeo = () => mergeGeometries([
 ]);
 
 export async function createRails({ globe, decor, baseUrl }) {
-  const { routes } = await (await fetch(baseUrl + 'rails.json')).json();
+  const { connections } = await (await fetch(baseUrl + 'connections.json')).json();
+  const curves = connections.filter((c) => c.type === 'rail' && c.curve).map((c) => c.curve);
   const { heightAt, EXAG } = decor;
 
   const surf = (lon, lat) => {
@@ -39,72 +40,15 @@ export async function createRails({ globe, decor, baseUrl }) {
       .multiplyScalar(1 + heightAt(lon, lat) * EXAG + LIFT);
   };
 
-  // resample every route along its path, following the rendered terrain
-  const tracks = routes.map((r) => {
-    const P = [];
-    for (let i = 0; i < r.pts.length - 1; i++) {
-      const [lo1, la1] = r.pts[i]; let [lo2, la2] = r.pts[i + 1];
-      if (lo2 - lo1 > 180) lo2 -= 360; else if (lo2 - lo1 < -180) lo2 += 360;
-      const ang = Math.hypot((lo2 - lo1) * Math.cos(la1 * D2R), la2 - la1) * D2R;
-      const k = Math.max(1, Math.ceil(ang / STEP));
-      for (let j = 0; j < k; j++) P.push(surf(lo1 + ((lo2 - lo1) * j) / k, la1 + ((la2 - la1) * j) / k));
-    }
-    const [lo, la] = r.pts[r.pts.length - 1]; P.push(surf(lo, la));
+  // sample every Bezier chain and follow the rendered terrain
+  const tracks = curves.map((c) => {
+    const P = sampleCurve(c, STEP).map(([lo, la]) => surf(lo, la));
     const cum = new Float32Array(P.length);
     for (let i = 1; i < P.length; i++) cum[i] = cum[i - 1] + P[i].distanceTo(P[i - 1]);
     return { P, cum, len: cum[P.length - 1] };
   });
 
-  const frame = (P, i, out) => { // out: tangent, up, side at sample i
-    const t = P[Math.min(i + 1, P.length - 1)].clone().sub(P[Math.max(i - 1, 0)]).normalize();
-    const u = P[i].clone().normalize();
-    t.sub(u.clone().multiplyScalar(t.dot(u))).normalize();
-    out.t = t; out.u = u; out.s = new THREE.Vector3().crossVectors(t, u).normalize();
-  };
-
-  // ---- ribbon mesh (bed + rails) and sleepers
-  const pos = [], col = [], idx = [];
-  const sleepers = [];
-  const f = {}, bedC = new THREE.Color(0x9b8f80), railC = new THREE.Color(0xc9ccd4);
-  const strip = (P, offs, lift, color) => { // a ribbon from lateral offsets [a, b] along every sample
-    const base = pos.length / 3;
-    for (let i = 0; i < P.length; i++) {
-      frame(P, i, f);
-      for (const o of offs) {
-        const p = P[i].clone().addScaledVector(f.s, o).addScaledVector(f.u, lift);
-        pos.push(p.x, p.y, p.z); col.push(color.r, color.g, color.b);
-      }
-      if (i > 0) { const a = base + (i - 1) * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
-    }
-  };
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion();
-  tracks.forEach(({ P, cum, len }) => {
-    strip(P, [-BED_W / 2, BED_W / 2], 0, bedC);
-    for (const side of [-1, 1]) strip(P, [side * GAUGE / 2 - RAIL_W / 2, side * GAUGE / 2 + RAIL_W / 2], 0.00018, railC);
-    let next = SLEEPER_GAP / 2, i = 0;
-    for (; next < len; next += SLEEPER_GAP) {
-      while (i < P.length - 2 && cum[i + 1] < next) i++;
-      const t = (next - cum[i]) / Math.max(1e-9, cum[i + 1] - cum[i]);
-      const p = P[i].clone().lerp(P[i + 1], t);
-      frame(P, i, f);
-      m.makeBasis(f.t, f.u, f.s).setPosition(p.addScaledVector(f.u, 0.00006));
-      sleepers.push(m.clone());
-    }
-  });
-  const ribbon = new THREE.BufferGeometry();
-  ribbon.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  ribbon.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  ribbon.setIndex(idx);
-  const offset = { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 };
   const group = new THREE.Group();
-  group.add(new THREE.Mesh(ribbon, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, ...offset })));
-  const sl = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(0.00035, 0.00018, SLEEPER_LEN), new THREE.MeshBasicMaterial({ color: 0x5a4632, ...offset }), sleepers.length);
-  // box long axis is Z = side; makeBasis(t, u, s) maps local Z to side, as intended
-  sleepers.forEach((mm, k) => sl.setMatrixAt(k, mm));
-  sl.frustumCulled = false;
-  group.add(sl);
-
   // ---- trains
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
   const locos = new THREE.InstancedMesh(locoGeo(), mat, tracks.length);
@@ -125,7 +69,7 @@ export async function createRails({ globe, decor, baseUrl }) {
     t0.copy(P[hi]).sub(P[lo]).multiplyScalar(dir);
     t0.addScaledVector(up, -t0.dot(up)).normalize();
     side.crossVectors(t0, up);
-    mesh.setMatrixAt(slot, mm.makeBasis(t0, up, side).setPosition(p0.addScaledVector(up, 0.00025)));
+    mesh.setMatrixAt(slot, mm.makeBasis(t0, up, side).setPosition(p0));
   }
   function update(time) {
     tracks.forEach((tr, i) => {
@@ -140,6 +84,6 @@ export async function createRails({ globe, decor, baseUrl }) {
   }
   update(0);
   globe.add(group);
-  console.log(`rails: ${tracks.length} routes, ${sleepers.length} sleepers`);
+  console.log(`rails: ${tracks.length} routes with trains`);
   return { update, group };
 }

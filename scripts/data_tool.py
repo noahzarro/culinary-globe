@@ -5,20 +5,24 @@ The data files are the source of truth (hand-curated, in version control, never 
   public/cities.json        the cities                    one city per line
   public/connections.json   the connections + route data  one connection per line
   public/ferry-grids.json   ferry search debug data (route inspector only)
-  public/rails.json         automatic Natural Earth rail routes (normal view + network tool coloring)
+  (connections.json: rail connections with "src":"ne" are the automatic Natural Earth rails (the 'networks' of the network tool: not
+   editable there, apply-export leaves them alone); all others are the hand-made ones. `pts` = fine route from the routing servers, `curve` = smooth coarse Bezier path fitted to it, see conn_curve.py;
+   rail connections get their curve automatically, the rail texture tiles public/rails_tiles.* are rebuilt by scripts/rail_tiles.py)
   public/buildings.json     derived: the building layout of every city (scripts/city_layout.py), with public/landcover_cities.png
                             (scripts/city_ground.py) = the land-cover map plus the city ground. city-add / city-remove / city-style
                             rebuild both (deterministic, seeded with the city id, so the other cities do not change).
-This tool is the supported way to change them, so ids, routes, grids and rail data stay consistent.
+This tool is the supported way to change them, so ids, routes and grids stay consistent.
 
 Commands
   validate                         check integrity (exit code 1 on errors)
   report                           list every connection that is not clean (the "problem report")
   list cities|connections [-v]     print the data
+  curves [--spacing KM]            (re)fit the smooth `curve` of all rail connections and rebuild the rail texture tiles
+  ne-routes [--apply]              re-trace the automatic (Natural Earth) rails along the raw railroad lines, refit their curves (dry run unless --apply)
   format                           rewrite all files in the canonical one-entry-per-line format (idempotent)
 
   city-add NAME [--iso XX|--id N] [--style S]   add a city from Natural Earth places (data/ne_10m_populated_places_simple.geojson)
-  city-remove NAME...              remove cities and everything attached to them (connections, grids, auto rail routes)
+  city-remove NAME...              remove cities and everything attached to them (connections, grids)
   city-style NAME STYLE            change the 3D model style: skyscraper western oriental asian basic
 
   conn-add A B rail|road|ferry [--replace] [--offline]   compute the route and add it
@@ -38,7 +42,7 @@ from conn_common import gc_km
 DATA = "public"
 STYLES = ("skyscraper", "western", "oriental", "asian", "basic")
 TYPES = ("rail", "road", "ferry")
-KEYS = ("status", "note", "km", "pts", "gaps", "access", "method")
+KEYS = ("status", "note", "km", "pts", "gaps", "access", "method")   # `curve` (rail) is derived from pts, see add_curve
 NE_PLACES = "data/ne_10m_populated_places_simple.geojson"
 NE_URL = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_populated_places_simple.geojson"
 
@@ -56,19 +60,16 @@ def save_connections(conns):
     write("connections.json", '{"version":1,"connections":[\n' + ",\n".join(dumps(c) for c in conns) + "\n]}\n")
 def save_grids(grids):
     write("ferry-grids.json", "{\n" + ",\n".join(f"{dumps(k)}:{dumps(v)}" for k, v in grids.items()) + "\n}\n")
-def save_rails(r):
-    write("rails.json", '{"routes":[\n' + ",\n".join(dumps(x) for x in r["routes"]) + '\n],\n"networks":' + dumps(r["networks"]) + ',\n"cityNet":' + dumps(r["cityNet"]) + "}\n")
 
 class Data:
     def __init__(self):
         self.cities = load("cities.json", [])
         self.conns = (load("connections.json") or {"connections": []})["connections"]
         self.grids = load("ferry-grids.json", {})
-        self.rails = load("rails.json", {"routes": [], "networks": [], "cityNet": {}})
         self.by_id = {c["id"]: c for c in self.cities}
     def save(self):
         self.cities.sort(key=lambda c: -c["pop"])
-        save_cities(self.cities); save_connections(self.conns); save_grids(self.grids); save_rails(self.rails)
+        save_cities(self.cities); save_connections(self.conns); save_grids(self.grids)
 
 def norm(s): return "".join(ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch)).casefold().strip()
 def die(msg, code=1): print("error:", msg, file=sys.stderr); sys.exit(code)
@@ -95,15 +96,17 @@ def remove_city(d, c):
     gone = [label(d, x) for x in d.conns if c["id"] in (x["a"], x["b"])]            # labels first: they need the city to still exist
     for x in [x for x in d.conns if c["id"] in (x["a"], x["b"])]: remove_connection(d, x)
     d.cities.remove(c); d.by_id.pop(c["id"])
-    r = d.rails
-    n = len(r["routes"]); r["routes"] = [x for x in r["routes"] if c["id"] not in (x["a"], x["b"])]
-    r["cityNet"].pop(str(c["id"]), None)
-    return gone, n - len(r["routes"])
+    return gone
+
+def add_curve(item, spacing=None):
+    import conn_curve
+    item["curve"] = conn_curve.fit(item["pts"], spacing or conn_curve.SPACING_KM)
 
 def make_item(a, b, typ, r, grids):
     item = {"a": a, "b": b, "type": typ, "status": r["status"]}
     for k in KEYS[1:]:
         if r.get(k): item[k] = r[k]
+    if typ == "rail": add_curve(item)
     if typ == "ferry":                                     # both ferry modes; search grids go to their own file
         v = r["variants"]
         grids[f"{a}-{b}"] = {m: v[m].pop("grid") for m in v if v[m].get("grid")}
@@ -153,6 +156,30 @@ def refresh_art(d):
     for key, text in (("missing", "NOT laid out (no land nearby)"), ("short", "fewer buildings than planned")):
         if stats[key]: print(f"note: {text}: {', '.join(stats[key])}")
 
+def refresh_rails(d):
+    import rail_tiles
+    rail_tiles.build(d.conns, DATA)
+
+def cmd_curves(d, args):
+    import conn_curve
+    for c in d.conns:
+        if c["type"] != "rail": continue
+        add_curve(c, args.spacing)
+        dev = conn_curve.deviation_km(c["curve"], c["pts"])
+        print(f'{label(d, c):<45} {c["km"]:>6} km  {(len(c["curve"]) - 1) // 3:>3} pieces  deviation max {dev[0]:.1f} km, mean {dev[1]:.1f} km')
+    d.save(); refresh_rails(d); return 0
+
+def cmd_ne_routes(d, args):
+    import ne_rails
+    new, bad = ne_rails.trace(d.conns, d.by_id)
+    for m in bad: print("kept old route:", m)
+    print(f"{len(new)} of {sum(1 for c in d.conns if c.get('src') == 'ne')} automatic rails re-traced from the raw lines")
+    if not args.apply: print("dry run; add --apply to store them"); return 0
+    for i, pts in new.items():
+        c = d.conns[i]; c["pts"] = pts; c["km"] = round(cc.poly_km(pts))
+        c["note"] = "Natural Earth (raw lines)"; add_curve(c)
+    d.save(); refresh_rails(d); return 0
+
 def cmd_validate(d, args):
     errs, warns = [], []
     ids = set()
@@ -189,13 +216,16 @@ def cmd_validate(d, args):
             if gc_km(*c["pts"][0], A["lon"], A["lat"]) > 2 or gc_km(*c["pts"][-1], B["lon"], B["lat"]) > 2: errs.append(f"{label(d, c)}: route does not start/end at the cities")
             for i, j in c.get("gaps", []):
                 if not (0 <= i < j < len(c["pts"])): errs.append(f"{label(d, c)}: bad gap indices")
+            if c["type"] == "rail":
+                cu = c.get("curve")
+                if not cu or len(cu) % 3 != 1 or len(cu) < 4: errs.append(f"{label(d, c)}: rail without a valid smooth curve (run 'curves')"); continue
+                if gc_km(*cu[0], A["lon"], A["lat"]) > 2 or gc_km(*cu[-1], B["lon"], B["lat"]) > 2: errs.append(f"{label(d, c)}: curve does not start/end at the cities")
+                import conn_curve
+                dev = conn_curve.deviation_km(cu, c["pts"])[0]
+                if dev > 30: warns.append(f"{label(d, c)}: smooth curve strays {dev:.0f} km from the fine route")
     for k in d.grids:
         a, b = (int(x) for x in k.split("-"))
         if not any(c["type"] == "ferry" and {c["a"], c["b"]} == {a, b} for c in d.conns): warns.append(f"orphan ferry grid {k}")
-    for r in d.rails["routes"]:
-        if r["a"] not in ids or r["b"] not in ids: errs.append(f"rails.json: route {r['a']}-{r['b']} uses an unknown city")
-    for k in d.rails["cityNet"]:
-        if int(k) not in ids: errs.append(f"rails.json: cityNet has unknown city {k}")
     import city_layout
     bl = {e["id"]: e for e in (load("buildings.json") or {"cities": []})["cities"]}
     for c in d.cities:
@@ -207,7 +237,7 @@ def cmd_validate(d, args):
     cnt = {t: sum(1 for c in d.conns if c["type"] == t) for t in TYPES}
     for m in errs: print("ERROR  ", m)
     for m in warns: print("warning", m)
-    print(f"{len(d.cities)} cities, {len(d.conns)} connections {cnt}, {len(d.rails['routes'])} auto rail routes - {len(errs)} errors, {len(warns)} warnings")
+    print(f"{len(d.cities)} cities, {len(d.conns)} connections {cnt}, {sum(1 for c in d.conns if c.get('src') == 'ne')} of the rails are automatic (Natural Earth) - {len(errs)} errors, {len(warns)} warnings")
     return 1 if errs else 0
 
 def cmd_report(d, args):
@@ -263,9 +293,9 @@ def cmd_city_add(d, args):
 
 def cmd_city_remove(d, args):
     for tok in args.names:
-        c = find_city(d, tok); gone, nr = remove_city(d, c)
-        print(f'removed {c["name"]}: {len(gone)} connection(s)' + (" (" + ", ".join(gone) + ")" if gone else "") + f", {nr} auto rail route(s)")
-    d.save(); refresh_art(d); return 0
+        c = find_city(d, tok); gone = remove_city(d, c)
+        print(f'removed {c["name"]}: {len(gone)} connection(s)' + (" (" + ", ".join(gone) + ")" if gone else "") )
+    d.save(); refresh_art(d); refresh_rails(d); return 0
 
 def cmd_city_style(d, args):
     if args.style not in STYLES: die(f"style must be one of {STYLES}")
@@ -276,14 +306,18 @@ def cmd_conn_add(d, args):
     ca, cb = find_city(d, args.a), find_city(d, args.b)
     item, r = add_connection(d, ca, cb, args.type, args.replace)
     if item is None: print(f'NO ROUTE: {ca["name"]} - {cb["name"]} ({args.type}): {r.get("note")}'); return 2
-    d.save(); print("added", describe(d, item)); return 0
+    d.save(); print("added", describe(d, item))
+    if args.type == "rail": refresh_rails(d)
+    return 0
 
 def cmd_conn_remove(d, args):
     ca, cb = find_city(d, args.a), find_city(d, args.b)
     hits = [x for x in d.conns if {x["a"], x["b"]} == {ca["id"], cb["id"]} and (not args.type or x["type"] == args.type)]
     if not hits: die("no such connection")
     for x in hits: print("removed", label(d, x)); remove_connection(d, x)
-    d.save(); return 0
+    d.save()
+    if any(x["type"] == "rail" for x in hits): refresh_rails(d)
+    return 0
 
 def cmd_apply_export(d, args):
     e = json.load(open(args.file, encoding="utf-8"))
@@ -291,10 +325,11 @@ def cmd_apply_export(d, args):
     for c in e.get("connections", e):
         if c["a"] in d.by_id and c["b"] in d.by_id: want[pair_key(c["a"], c["b"], c["type"])] = c
         else: print(f'skipped: {c.get("aName", c["a"])} - {c.get("bName", c["b"])} refers to a city that is not in cities.json')
-    have = {pair_key(x["a"], x["b"], x["type"]): x for x in d.conns}
+    have = {pair_key(x["a"], x["b"], x["type"]): x for x in d.conns if x.get("src") != "ne"}      # the automatic rails are not part of the export
+    auto = {pair_key(x["a"], x["b"], x["type"]) for x in d.conns if x.get("src") == "ne"}
     drop_cities = [d.by_id[x["id"] if isinstance(x, dict) else x] for x in e.get("deleted", []) if (x["id"] if isinstance(x, dict) else x) in d.by_id]
     drop_ids = {c["id"] for c in drop_cities}
-    adds = [c for k, c in want.items() if k not in have and c["a"] not in drop_ids and c["b"] not in drop_ids]
+    adds = [c for k, c in want.items() if k not in have and k not in auto and c["a"] not in drop_ids and c["b"] not in drop_ids]
     rems = [x for k, x in have.items() if k not in want and x["a"] not in drop_ids and x["b"] not in drop_ids]
     print("plan:")
     for c in drop_cities: print("  remove city      ", c["name"], "(and its connections)")
@@ -312,6 +347,7 @@ def cmd_apply_export(d, args):
         print("added", describe(d, item))
     d.save()
     if drop_cities: refresh_art(d)
+    refresh_rails(d)
     if problems:
         print("\nPROBLEMS (not added):"); [print(" -", p) for p in problems]; return 2
     return 0
@@ -321,6 +357,8 @@ def main():
     ap.add_argument("--data-dir", default="public")
     sp = ap.add_subparsers(dest="cmd", required=True)
     sp.add_parser("validate"); sp.add_parser("report"); sp.add_parser("format")
+    p = sp.add_parser("ne-routes"); p.add_argument("--apply", action="store_true")
+    p = sp.add_parser("curves"); p.add_argument("--spacing", type=float)
     p = sp.add_parser("list"); p.add_argument("what", choices=["cities", "connections"]); p.add_argument("-v", action="store_true")
     p = sp.add_parser("city-add"); p.add_argument("name"); p.add_argument("--iso"); p.add_argument("--id", type=int); p.add_argument("--style")
     p = sp.add_parser("city-remove"); p.add_argument("names", nargs="+")
@@ -332,7 +370,7 @@ def main():
     global DATA; DATA = args.data_dir
     if getattr(args, "offline", False): os.environ["CONN_OFFLINE"] = "1"
     d = Data()
-    code = {"validate": cmd_validate, "report": cmd_report, "list": cmd_list, "format": cmd_format, "city-add": cmd_city_add, "city-remove": cmd_city_remove,
+    code = {"validate": cmd_validate, "report": cmd_report, "list": cmd_list, "format": cmd_format, "curves": cmd_curves, "ne-routes": cmd_ne_routes, "city-add": cmd_city_add, "city-remove": cmd_city_remove,
             "city-style": cmd_city_style, "conn-add": cmd_conn_add, "conn-remove": cmd_conn_remove, "apply-export": cmd_apply_export}[args.cmd](d, args)
     sys.exit(code or 0)
 

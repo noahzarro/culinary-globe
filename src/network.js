@@ -18,10 +18,26 @@ const NO_NET = new THREE.Color(0x77797f);
 
 export async function createNetworkTool({ globe, camera, renderer, decor, controls, baseUrl }) {
   const cities = await (await fetch(baseUrl + 'cities.json')).json();
-  const rails = await (await fetch(baseUrl + 'rails.json')).json();
-  const committedRaw = (await (await fetch(baseUrl + 'connections.json')).json()).connections;
+  const allConnections = (await (await fetch(baseUrl + 'connections.json')).json()).connections;
+  // the automatic rails (src 'ne', from Natural Earth) are the base networks: not editable here, they only connect and colour the cities;
+  // everything else is the hand-made set this tool edits and exports
+  const rails = { routes: allConnections.filter((c) => c.src === 'ne'), networks: [] };
+  const committedRaw = allConnections.filter((c) => c.src !== 'ne');
   const n = cities.length, byId = new Map(cities.map((c, i) => [c.id, i]));
-  const cityNet = new Map(Object.entries(rails.cityNet).map(([id, k]) => [+id, k]));
+  const cityNet = new Map();                                              // city id -> index in rails.networks (networks named after Zürich's, else the biggest city)
+  {
+    const parent = new Map(), find = (x) => { while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); } return x; };
+    for (const r of rails.routes) for (const id of [r.a, r.b]) if (!parent.has(id)) parent.set(id, id);
+    for (const r of rails.routes) parent.set(find(r.a), find(r.b));
+    const groups = new Map();
+    for (const id of parent.keys()) { const g = find(id); (groups.get(g) || groups.set(g, []).get(g)).push(id); }
+    const pop = (id) => cities[byId.get(id)].pop;
+    for (const mem of groups.values()) {
+      const zr = mem.find((id) => cities[byId.get(id)].name === 'Zürich');
+      rails.networks.push(cities[byId.get(zr ?? mem.reduce((a, b) => (pop(a) >= pop(b) ? a : b)))].name);
+      mem.forEach((id) => cityNet.set(id, rails.networks.length - 1));
+    }
+  }
 
   // ---- network colors: biggest network first, golden-angle hues
   const sizes = rails.networks.map((_, k) => [...cityNet.values()].filter((v) => v === k).length);

@@ -15,16 +15,17 @@ The data files are hand-curated and **committed**; nothing regenerates them. Scr
 | `public/cities.json` | the 240 cities | JSON array, one city per line, sorted by population |
 | `public/connections.json` | all connections **with their route polylines** | `{"version":1,"connections":[ ...one per line... ]}` |
 | `public/ferry-grids.json` | ferry search squares (route inspector only) | one ferry per line, key `"idA-idB"` |
-| `public/rails.json` | automatic Natural Earth rail routes + network ids (colors in the network tool, 3D tracks in the normal view) | routes one per line |
+| `public/rails_tiles.json`, `rails_tiles.bin.gz` | **derived**: distance-field tiles of all rails for the terrain shader (see "Rails" below), 3 MB gz | made by `scripts/rail_tiles.py` |
 | `public/buildings.json` | **derived**: building layout of every city (`[kind,variant,x,z,rot]` in model units, one city per line) | made by `scripts/city_layout.py` |
 | `public/landcover_cities.png` | **derived**: copy of `landcover.png` with class 10 (`city`) painted around every building | made by `scripts/city_ground.py` |
 | `public/height.png`, `landcover.png`, `tex/*.jpg` | terrain, land-cover class map, textures (one-time products of `scripts/elevation.py`, `landcover.py`, `textures.py`) | images |
 
 **City** `{id, name, country, iso, lon, lat, pop, cap, style}`: `id` is the Natural Earth `ne_id`; everything refers to cities by it. `style` is the 3D
 model (skyscraper, western, oriental, asian, basic).
-**Connection** `{a, b, type: rail|road|ferry, status: ok|warn|failed, note, km, pts: [[lon,lat]...]}`; rail adds `gaps` (index pairs bridged by straight lines);
+**Connection** `{a, b, type: rail|road|ferry, status: ok|warn|failed, note, km, pts: [[lon,lat]...]}` (`pts` = the fine route from the routing servers); rail adds `gaps` (index pairs bridged by straight lines)
+and `curve` (the smooth coarse path, see "Rails"); the automatic rails have `"src":"ne"` (they are the base 'networks' of the network tool: it colours cities by them but neither edits nor exports them; `apply-export` ignores them);
 ferry adds `mode` (default variant) and `variants: {city, port}` each with `status/note/km/pts/method` (`port` also has `access` = city->port roads).
-Currently 47 connections: 7 rail, 20 road, 20 ferry (Bogota–Panama City was dropped on purpose: Darién gap).
+Currently 358 connections: 318 rail (7 hand-made + 311 automatic Natural Earth rails, marked `"src":"ne"`, formerly `rails.json`), 20 road, 20 ferry (Bogota–Panama City was dropped on purpose: Darién gap).
 
 Not versioned (`data/` is git-ignored; all of it can be re-downloaded or recomputed and is not ground truth): raw downloads (`ne_*.geojson`,
 Terrarium tiles, `height.npy`) and `data/conn_cache/` (routing answers of the OSRM / OpenRailRouting servers, 24 MB). The cache only matters when a
@@ -67,6 +68,26 @@ after changing `KINDS/PLAN` in `city_layout.py`. `KINDS` (kind -> variants, radi
 (`/models.html`) shows every kind/variant. Roads and plazas of the old single models are gone (flat slabs do not follow terrain).
 Ground resolution is the class map (about 10 km/pixel, a house is 2 px): the ground is a soft blob around the buildings, not exact.
 
+## Rails (`conn_curve.py` -> `rail_tiles.py` -> shader in `main.js`, trains in `rails.js`)
+Every rail connection has its fine route `pts` and a coarse smooth `curve`: a chain of cubic Beziers in lon/lat, `[P0,C1,C2,P1,C1,C2,P2,...]` (3n+1 points,
+C1-continuous, starts/ends exactly at the cities). It is made in `scripts/conn_curve.py` by (1) sampling the fine route at equal distances (`SPACING_KM` = 33 km, so
+Paris-Zürich gets about 15 points; Istanbul-Ankara 17 pieces), (2) two light smoothing passes over those points (ends fixed), (3) a Catmull-Rom spline through them,
+written as Beziers. Spurs and zig-zags smaller than the spacing vanish; the curve stays about 3-6 km (max ~25 km) from the fine route, `validate` warns above 30 km.
+The automatic rails' `pts` are traced by `scripts/ne_rails.py` (`data_tool.py ne-routes [--apply]`) along the **raw** Natural Earth lines
+(`data/ne_10m_railroads.geojson`, all 1.4 M original vertices kept; the first version used a graph snapped to a 2 km grid, which made the routes jagged):
+shortest path from city to city through the raw lines (line ends joined within 2.5 km), thinned to 0.25 km. (An earlier Schneider fit of the
+curve was also too edgy and was dropped.) `data_tool.py conn-add ... rail` fits it automatically;
+`data_tool.py curves [--spacing KM]` refits all rails and rebuilds the tiles. The old `rails.json` was merged into `connections.json` (as `src: "ne"` rails) and
+deleted; `network.js` / `routes.js` derive the networks from them.
+The track is **part of the terrain texture**, as an analytic distance field (`scripts/rail_tiles.py`): equirectangular grid of 16384 x 8192 px (2.4 km/px), cut into
+32 px tiles, **only tiles within 16 km of a track are stored** (about 3900 tiles in one 4080 x 1122 RGBA atlas with a 1 px border, no mipmaps, bilinear). Per texel:
+R = distance to the nearest track centre line (unsigned! a sign flips between neighbouring tracks and draws false hairlines), G/B = cos/sin of the sleeper phase.
+`loadRailTiles()` in `main.js` builds the atlas + a 512x256 lookup texture; the terrain shader rebuilds ballast bed, sleepers and the two rails from distance and
+phase (`band()` = exact pixel coverage of a strip), so edges are crisp at the closest zoom and still anti-aliased far away; blended over the ground before the
+hillshade. Dimensions are in `rails_tiles.json` (same as the old 3D track). Off in the tool modes (`uRailOn`). Rails are a blocking zone for scenery: `decor.js` samples the rail curves (`src/curve.js`, shared with `rails.js`) into a lon/lat grid and drops every tree/rock/grass/herd whose model comes within the bed half-width (11.5 km) plus its own radius of a track (roaming sheep/camels may still cross). `rails.js` only draws the animated trains
+(one per rail connection, 318), following the same curves (same Bezier maths as `conn_curve.sample`).
+Roads and ferries have no `curve` yet (ferries are already smooth curves).
+
 ## Where connection geometry comes from (`scripts/conn_*.py`, used by data_tool)
 * **Road** `conn_road.py`: OSRM public demo (`router.project-osrm.org`), driving profile, ferry-free first, ferry as flagged fallback.
 * **Rail** `conn_rail.py`: OpenRailRouting public demo (`routing.openrailrouting.org`, profile `all_tracks`, OpenStreetMap data). City centers often snap to
@@ -96,7 +117,7 @@ Never `pkill -f <pattern>` (it kills your own shell); stop servers with `kill $(
 ## URL modes and debug parameters
 | URL | What |
 |---|---|
-| `/` | normal view: globe, scenery, city models, 3D tracks + animated trains (from `rails.json`) |
+| `/` | normal view: globe, scenery, city buildings, rails in the terrain texture + animated trains (from the rail connections of `connections.json`) |
 | `/?mode=select` | city selection tool (click toggles, export/import `selected-cities.json`; not used by any script) |
 | `/?mode=network` | network tool: networks as colored straight lines, pick two cities and add rail/road/ferry, delete cities, "find unconnected" (not in Zurich's network), export/import. Starts from `connections.json`; edits stay in the browser only until the committed data changes (storage key has a fingerprint) |
 | `/?mode=routes` | route inspector: all detailed routes, per-connection status, ferry search squares, ferry mode switch auto/city/port |
@@ -108,7 +129,7 @@ Never `pkill -f <pattern>` (it kills your own shell); stop servers with `kill $(
 `globeControls.js` fixed-orientation (lon/lat) controls, +/-80 deg visible latitude limit that depends on zoom.
 `decor.js` scenery scatter (seeded), roaming sheep/camels, `heightAt()` = rendered-mesh height (triangle interpolation; used by everything that stands on the terrain), keeps clear of cities.
 `models.js` low-poly scenery models + the `part/build` helpers. `cityModels.js` the building models per style + `createCityModels` (places `buildings.json`).
-`rails.js` 3D track (bed, rails, sleepers) and animated trains. `cities.js` select tool. `network.js` network tool. `routes.js` inspector. `modelsDebug.js` + `models.html` model gallery.
+`rails.js` animated trains on the smooth rail curves (the track itself is texture). `cities.js` select tool. `network.js` network tool. `routes.js` inspector. `modelsDebug.js` + `models.html` model gallery.
 Shared constant: vertical exaggeration `0.000016` is in the terrain vertex shader (`main.js`) **and** `EXAG` in `decor.js`; keep equal.
 Mesh segments `SEG_W/SEG_H` (512x256) are shared between `main.js` and `decor.js` so models sit on the rendered surface.
 
@@ -127,7 +148,7 @@ Mesh segments `SEG_W/SEG_H` (512x256) are shared between `main.js` and `decor.js
 * Ferry: city mode fails for 6 (Shanghai–Taipei, Shanghai–Fukuoka, Singapore–Medan, Da Nang–Manila, Davao–Manila, Port-of-Spain–Belém) -> auto uses port mode;
   several ports are 60-120 km from their city; some curves touch land and fall back to a polyline (Colombo–Chennai, Makassar–Davao, Port-of-Spain–Caracas, Kingston–Miami ...).
 * Performance not tested on a phone (about 74k scenery instances, 512x256 mesh, per-frame sheep animation on the CPU).
-* The normal view still draws the automatic rail routes (`rails.json`), not the hand-made connections.
+* Rail curves cut corners of the fine route (spacing 33 km). Where several routes share a corridor their tracks merge (nearest curve wins).
 
 ## Legal / attribution before publishing
 FreeStylized textures: custom CC0 but redistributing the texture files themselves is prohibited; `public/tex/` (resized copies) is committed -> check before a public repo.
@@ -145,6 +166,6 @@ node dev-tools/shot.mjs 'http://localhost:4173/?mode=routes&z=2&lon=100&lat=10' 
 Panel element ids: `#rv-panel` (routes), `#nt-panel` (network), `#cs-panel` (select). Plain headless screenshots without this helper often fire before the data is loaded.
 
 ## Possible next steps (not agreed, just candidates)
-Render `connections.json` in the normal view (tracks + trains for rail, roads, ships on ferry routes) and retire the automatic `rails.json` routes there;
+Render `connections.json` in the normal view (rails are done; roads, ships on ferry routes still to do), 
 clickable 3D cities with info; deeper zoom with tiling/LOD; mobile performance pass; GitHub Pages deploy (`base: './'` is already set) with the legal items above;
 remove leftovers (`data/osm`, `data/ne_10m_land.geojson`, shapely).
