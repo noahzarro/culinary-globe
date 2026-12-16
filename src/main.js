@@ -29,10 +29,10 @@ sun.position.set(-3, 3, 3);
 scene.add(sun, new THREE.HemisphereLight(0xffffff, 0x9a9484, 2.2));
 
 // Land-cover class ids (see scripts/landcover.py). Texture layer index == class id.
-const LAYERS = ['water', 'forest', 'shrub', 'grass', 'farm', 'urban', 'wetland', 'snow', 'desert', 'rock'];
+const LAYERS = ['water', 'forest', 'shrub', 'grass', 'farm', 'urban', 'wetland', 'snow', 'desert', 'rock', 'city'];   // 'city' = paved ground under the city models (scripts/city_ground.py)
 const TINT = [
   [1, 1, 1], [0.62, 0.82, 0.62], [0.95, 0.9, 0.75], [0.75, 1.1, 0.7], [1.45, 1.25, 0.6],
-  [0.9, 0.9, 0.95], [0.6, 0.85, 0.85], [1, 1, 1], [1, 1, 1], [0.8, 0.78, 0.78],
+  [0.9, 0.9, 0.95], [0.6, 0.85, 0.85], [1, 1, 1], [1, 1, 1], [0.8, 0.78, 0.78], [0.95, 0.93, 0.95],
 ].map((t) => new THREE.Vector3(...t));
 const TEX_SIZE = 512, TEX_REPEAT = 220;
 
@@ -43,7 +43,7 @@ function loadImage(url) {
 }
 
 async function loadLandcover() {
-  const img = await loadImage('landcover.png');
+  const img = await loadImage('landcover_cities.png');
   const c = document.createElement('canvas');
   c.width = img.width; c.height = img.height;
   const ctx = c.getContext('2d', { willReadFrequently: true });
@@ -60,7 +60,7 @@ async function loadLandcover() {
 }
 
 async function loadTextureArray() {
-  const imgs = await Promise.all(LAYERS.map((n) => loadImage(`tex/${n}.jpg`)));
+  const imgs = await Promise.all(LAYERS.map((n) => loadImage(`tex/${n === 'city' ? 'urban' : n}.jpg`)));
   const c = document.createElement('canvas');
   c.width = c.height = TEX_SIZE;
   const ctx = c.getContext('2d', { willReadFrequently: true });
@@ -124,7 +124,7 @@ mat.onBeforeCompile = (sh) => {
   sh.fragmentShader = `
     precision highp sampler2DArray;
     uniform sampler2D uHeight, uClass; uniform sampler2DArray uLayers;
-    uniform vec3 uTint[10]; uniform vec2 uClassSize, uHeightTexel; uniform float uRepeat;
+    uniform vec3 uTint[11]; uniform vec2 uClassSize, uHeightTexel; uniform float uRepeat;
     varying vec2 vUvG;
     vec3 srgb(vec3 c) { return pow(c / 255.0, vec3(2.2)); }
     vec3 waterColor(float e) {
@@ -144,15 +144,16 @@ mat.onBeforeCompile = (sh) => {
       // Manual bilinear blend of nearest-sampled class ids -> soft biome borders
       vec2 p = vUvG * uClassSize - 0.5;
       vec2 ip = floor(p), f = p - ip;
-      vec3 col = vec3(0.0);
+      vec3 col = vec3(0.0); float cityW = 0.0;
       for (int k = 0; k < 4; k++) {
         vec2 o = vec2(float(k & 1), float(k >> 1));
         float w = (o.x < 0.5 ? 1.0 - f.x : f.x) * (o.y < 0.5 ? 1.0 - f.y : f.y);
         int c = int(texture2D(uClass, (ip + o + 0.5) / uClassSize).r * 255.0 + 0.5);
+        if (c == 10) cityW += w;
         col += w * (c == 0 ? waterColor(e) : layerColor(c, vec3(tuv, float(c)), dx, dy));
       }
       // mountains: rock above ~1500 m, snow caps above ~5000 m
-      float rk = smoothstep(1500.0, 3200.0, e), sn = smoothstep(5000.0, 6200.0, e);
+      float rk = smoothstep(1500.0, 3200.0, e) * (1.0 - cityW), sn = smoothstep(5000.0, 6200.0, e) * (1.0 - cityW);   // city ground stays paved
       col = mix(col, layerColor(9, vec3(tuv, 9.0), dx, dy), rk);
       col = mix(col, layerColor(7, vec3(tuv, 7.0), dx, dy), sn);
       // sea: below the coastline elevation decides, whatever the class map says
@@ -178,7 +179,8 @@ const globe = new THREE.Mesh(new THREE.SphereGeometry(1, SEG_W, SEG_H), mat);
 globe.rotation.y = -Math.PI / 2;
 const cityList = await (await fetch(import.meta.env.BASE_URL + 'cities.json')).json();
 const decor = createDecor(globe, { cls: classTex.image.data, cw: classTex.image.width, ch: classTex.image.height, hgt: hm.data, hw: W, hh: H, avoid: cityList });
-const cityModels = createCityModels({ globe, decor, cities: cityList });
+const buildings = await (await fetch(import.meta.env.BASE_URL + 'buildings.json')).json();
+const cityModels = createCityModels({ globe, decor, cities: cityList, buildings });
 cityModels.root.visible = !(SELECT_MODE || NETWORK_MODE || ROUTES_MODE);   // the tool modes show city dots instead
 const pivot = new THREE.Group();
 pivot.add(globe);

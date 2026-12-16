@@ -51,7 +51,7 @@ export function createDecor(parent, { cls, cw, ch, hgt, hw, hh, avoid = [] }) {
   };
 
   // keep scenery (trees, grass, sheep ...) off the cities: a disc of AVOID_R radians around every city
-  const AVOID_R = 0.022, cosR = Math.cos(AVOID_R);
+  const AVOID_R = 0.026, cosR = Math.cos(AVOID_R);
   const avoidDirs = avoid.map((c) => { const phi = ((c.lon + 180) / 360) * 2 * Math.PI, th = Math.PI / 2 - c.lat * D2R; return new THREE.Vector3(-Math.cos(phi) * Math.sin(th), Math.cos(th), Math.sin(phi) * Math.sin(th)); });
   const nearCity = (v, len) => avoidDirs.some((a) => v.dot(a) > cosR * len);
 

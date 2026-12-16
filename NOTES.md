@@ -16,6 +16,8 @@ The data files are hand-curated and **committed**; nothing regenerates them. Scr
 | `public/connections.json` | all connections **with their route polylines** | `{"version":1,"connections":[ ...one per line... ]}` |
 | `public/ferry-grids.json` | ferry search squares (route inspector only) | one ferry per line, key `"idA-idB"` |
 | `public/rails.json` | automatic Natural Earth rail routes + network ids (colors in the network tool, 3D tracks in the normal view) | routes one per line |
+| `public/buildings.json` | **derived**: building layout of every city (`[kind,variant,x,z,rot]` in model units, one city per line) | made by `scripts/city_layout.py` |
+| `public/landcover_cities.png` | **derived**: copy of `landcover.png` with class 10 (`city`) painted around every building | made by `scripts/city_ground.py` |
 | `public/height.png`, `landcover.png`, `tex/*.jpg` | terrain, land-cover class map, textures (one-time products of `scripts/elevation.py`, `landcover.py`, `textures.py`) | images |
 
 **City** `{id, name, country, iso, lon, lat, pop, cap, style}`: `id` is the Natural Earth `ne_id`; everything refers to cities by it. `style` is the 3D
@@ -52,6 +54,18 @@ removing a connection and adding it again gives an identical entry (tested), so 
 After adding a city, give it connections with `conn-add`; it has no automatic rail membership (shows as "alone" in the network tool).
 Cities were originally chosen by: per country `max(1, round(population/20M))` largest, capital always, same-country cities >= 400 km apart, states < 1M ignored;
 Zürich, Istanbul, Munich, Sydney forced in. Keep this in mind when adding, but the data - not the rules - decides.
+
+## Cities = single buildings (`city_layout.py` -> `city_ground.py` -> `src/cityModels.js`)
+A city is no longer one model: every building is its own instance, placed at its own terrain height (mean of 5 samples) with its base sunk
+`SKIRT` below ground, so it touches the terrain on slopes. Order matters: **1. layout** (`scripts/city_layout.py`, seeded with the city id, so
+identical on every run/reload; landmark per style in the centre, the rest scattered by circle packing, never in the sea = water class or
+elevation < 0), **2. ground** (`scripts/city_ground.py` paints class 10 around every building into `landcover_cities.png`; `landcover.png` stays
+the original and is still what the ferry router reads), **3.** the renderer loads both. Houses are tried inside radius `R0` = 0.5 model units
+first and the radius grows to `R1` = 0.75 when the sea is in the way (coastal towns stay as big as inland ones); a landmark in the sea moves the
+whole town to the nearest land. `data_tool.py` `city-add/city-remove/city-style/apply-export` rebuild both files; run the two scripts by hand
+after changing `KINDS/PLAN` in `city_layout.py`. `KINDS` (kind -> variants, radius) must match `BUILDINGS` in `cityModels.js`. The model gallery
+(`/models.html`) shows every kind/variant. Roads and plazas of the old single models are gone (flat slabs do not follow terrain).
+Ground resolution is the class map (about 10 km/pixel, a house is 2 px): the ground is a soft blob around the buildings, not exact.
 
 ## Where connection geometry comes from (`scripts/conn_*.py`, used by data_tool)
 * **Road** `conn_road.py`: OSRM public demo (`router.project-osrm.org`), driving profile, ferry-free first, ferry as flagged fallback.
@@ -93,7 +107,7 @@ Never `pkill -f <pattern>` (it kills your own shell); stop servers with `kill $(
 `main.js` scene, terrain material (class texture + texture array + hillshade shader), atmosphere glow quad, stars, lighting, mode switch.
 `globeControls.js` fixed-orientation (lon/lat) controls, +/-80 deg visible latitude limit that depends on zoom.
 `decor.js` scenery scatter (seeded), roaming sheep/camels, `heightAt()` = rendered-mesh height (triangle interpolation; used by everything that stands on the terrain), keeps clear of cities.
-`models.js` low-poly scenery models + the `part/build` helpers. `cityModels.js` the 5 city models + `createCityModels`.
+`models.js` low-poly scenery models + the `part/build` helpers. `cityModels.js` the building models per style + `createCityModels` (places `buildings.json`).
 `rails.js` 3D track (bed, rails, sleepers) and animated trains. `cities.js` select tool. `network.js` network tool. `routes.js` inspector. `modelsDebug.js` + `models.html` model gallery.
 Shared constant: vertical exaggeration `0.000016` is in the terrain vertex shader (`main.js`) **and** `EXAG` in `decor.js`; keep equal.
 Mesh segments `SEG_W/SEG_H` (512x256) are shared between `main.js` and `decor.js` so models sit on the rendered surface.

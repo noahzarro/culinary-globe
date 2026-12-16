@@ -6,6 +6,9 @@ The data files are the source of truth (hand-curated, in version control, never 
   public/connections.json   the connections + route data  one connection per line
   public/ferry-grids.json   ferry search debug data (route inspector only)
   public/rails.json         automatic Natural Earth rail routes (normal view + network tool coloring)
+  public/buildings.json     derived: the building layout of every city (scripts/city_layout.py), with public/landcover_cities.png
+                            (scripts/city_ground.py) = the land-cover map plus the city ground. city-add / city-remove / city-style
+                            rebuild both (deterministic, seeded with the city id, so the other cities do not change).
 This tool is the supported way to change them, so ids, routes, grids and rail data stay consistent.
 
 Commands
@@ -140,6 +143,16 @@ def describe(d, item):
     return f'{label(d, item)}: {item["status"]}, {item.get("km", "?")} km{extra}' + (f' - {item["note"]}' if item.get("note") else "")
 
 # ---------------------------------------------------------------- commands
+def refresh_art(d):
+    """rebuild the building layouts and the city ground texture after the set of cities (or a style) changed"""
+    import city_layout, city_ground
+    res, stats = city_layout.build_all(d.cities, DATA)
+    city_layout.save(res, d.cities, DATA)
+    px = city_ground.paint(DATA, d.cities, res)
+    print(f"rebuilt buildings.json ({sum(len(r['b']) for r in res.values())} buildings) and landcover_cities.png ({px} ground px)")
+    for key, text in (("missing", "NOT laid out (no land nearby)"), ("short", "fewer buildings than planned")):
+        if stats[key]: print(f"note: {text}: {', '.join(stats[key])}")
+
 def cmd_validate(d, args):
     errs, warns = [], []
     ids = set()
@@ -183,6 +196,14 @@ def cmd_validate(d, args):
         if r["a"] not in ids or r["b"] not in ids: errs.append(f"rails.json: route {r['a']}-{r['b']} uses an unknown city")
     for k in d.rails["cityNet"]:
         if int(k) not in ids: errs.append(f"rails.json: cityNet has unknown city {k}")
+    import city_layout
+    bl = {e["id"]: e for e in (load("buildings.json") or {"cities": []})["cities"]}
+    for c in d.cities:
+        e, kinds = bl.get(c["id"]), city_layout.KINDS.get(c["style"], city_layout.KINDS["basic"])
+        if e is None: warns.append(f"{c['name']}: no buildings in buildings.json (run scripts/city_layout.py and city_ground.py)")
+        elif any(b[0] not in kinds for b in e["b"]): warns.append(f"{c['name']}: buildings do not match style {c['style']} (run scripts/city_layout.py and city_ground.py)")
+    for i in bl:
+        if i not in ids: errs.append(f"buildings.json: unknown city {i}")
     cnt = {t: sum(1 for c in d.conns if c["type"] == t) for t in TYPES}
     for m in errs: print("ERROR  ", m)
     for m in warns: print("warning", m)
@@ -237,17 +258,18 @@ def cmd_city_add(d, args):
     print(f'added {c["name"]} ({c["country"]}, {c["pop"] / 1e6:.2f}M, style {c["style"]}, id {c["id"]})')
     if near and min(near)[0] < 400: print(f"note: {min(near)[1]} in the same country is only {min(near)[0]:.0f} km away (the original selection kept cities 400 km apart)")
     print("note: the city has no connections yet; add them with conn-add")
+    refresh_art(d)
     return 0
 
 def cmd_city_remove(d, args):
     for tok in args.names:
         c = find_city(d, tok); gone, nr = remove_city(d, c)
         print(f'removed {c["name"]}: {len(gone)} connection(s)' + (" (" + ", ".join(gone) + ")" if gone else "") + f", {nr} auto rail route(s)")
-    d.save(); return 0
+    d.save(); refresh_art(d); return 0
 
 def cmd_city_style(d, args):
     if args.style not in STYLES: die(f"style must be one of {STYLES}")
-    c = find_city(d, args.name); c["style"] = args.style; d.save(); print(f'{c["name"]}: style {args.style}'); return 0
+    c = find_city(d, args.name); c["style"] = args.style; d.save(); print(f'{c["name"]}: style {args.style}'); refresh_art(d); return 0
 
 def cmd_conn_add(d, args):
     if args.type not in TYPES: die(f"type must be one of {TYPES}")
@@ -289,6 +311,7 @@ def cmd_apply_export(d, args):
         if item is None: problems.append(f'{ca["name"]} - {cb["name"]} ({c["type"]}): {r.get("note")}'); continue
         print("added", describe(d, item))
     d.save()
+    if drop_cities: refresh_art(d)
     if problems:
         print("\nPROBLEMS (not added):"); [print(" -", p) for p in problems]; return 2
     return 0
