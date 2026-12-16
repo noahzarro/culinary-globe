@@ -20,7 +20,7 @@ function rngFrom(seed) {
   };
 }
 
-export function createDecor(parent, { cls, cw, ch, hgt, hw, hh }) {
+export function createDecor(parent, { cls, cw, ch, hgt, hw, hh, avoid = [] }) {
   const rnd = rngFrom(1234);
   const cols = 360 / CELL, rows = 180 / CELL;
   const cells = new Map(); // cell index -> { type -> matrices[] }
@@ -50,6 +50,11 @@ export function createDecor(parent, { cls, cw, ch, hgt, hw, hh }) {
     return fx + fy <= 1 ? sw + fx * (se - sw) + fy * (nw - sw) : ne + (1 - fx) * (nw - ne) + (1 - fy) * (se - ne);
   };
 
+  // keep scenery (trees, grass, sheep ...) off the cities: a disc of AVOID_R radians around every city
+  const AVOID_R = 0.022, cosR = Math.cos(AVOID_R);
+  const avoidDirs = avoid.map((c) => { const phi = ((c.lon + 180) / 360) * 2 * Math.PI, th = Math.PI / 2 - c.lat * D2R; return new THREE.Vector3(-Math.cos(phi) * Math.sin(th), Math.cos(th), Math.sin(phi) * Math.sin(th)); });
+  const nearCity = (v, len) => avoidDirs.some((a) => v.dot(a) > cosR * len);
+
   const qUp = new THREE.Quaternion(), qYaw = new THREE.Quaternion(), pos = new THREE.Vector3();
   const up = new THREE.Vector3(0, 1, 0), mat = new THREE.Matrix4(), scl = new THREE.Vector3();
   function place(type, lon, lat, e, size = 1, sink = 0.0003) {
@@ -61,6 +66,7 @@ export function createDecor(parent, { cls, cw, ch, hgt, hw, hh }) {
     pos.multiplyScalar(r);
     const s = TYPES[type].scale * size * (0.75 + 0.5 * rnd());
     mat.compose(pos, qUp.multiply(qYaw), scl.set(s, s, s));
+    if (nearCity(pos, r)) return;                          // after all random draws, so the rest of the world stays the same
     const key = Math.floor((lat + 90) / CELL) * cols + Math.floor((lon + 180) / CELL);
     let cell = cells.get(key);
     if (!cell) cells.set(key, (cell = {}));

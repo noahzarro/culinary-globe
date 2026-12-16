@@ -4,6 +4,15 @@
 3. start at Zurich: only cities in Zurich's connected rail network are used
 4. connect every city to its NEAR nearest neighbours by rail distance, follow the real rails
 Writes public/rails.json: routes with simplified [lon, lat] polylines."""
+
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))      # the helper modules live in scripts/
+if "--force-regenerate" not in sys.argv:
+    sys.exit("LEGACY GENERATOR - not needed any more. public/cities.json and public/connections.json are the hand-curated ground truth\n"
+             "and this script would overwrite them. To add/remove cities or connections use scripts/data_tool.py (see NOTES.md).\n"
+             "Run with --force-regenerate only if you really want to rebuild from scratch (git checkout restores the data).")
+sys.argv.remove("--force-regenerate")
+
 import glob, json, math, os, sys, urllib.request
 import numpy as np
 from scipy import sparse

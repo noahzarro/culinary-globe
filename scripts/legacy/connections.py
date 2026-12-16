@@ -5,6 +5,15 @@ Routing answers come from the cache (data/conn_cache); CONN_OFFLINE=1 forbids an
   connections.py                    everything
   connections.py --only Sydney,...  only connections that touch these cities (plus any not yet in the output);
                                     the rest of the existing output is kept as it is"""
+
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))      # the helper modules live in scripts/
+if "--force-regenerate" not in sys.argv:
+    sys.exit("LEGACY GENERATOR - not needed any more. public/cities.json and public/connections.json are the hand-curated ground truth\n"
+             "and this script would overwrite them. To add/remove cities or connections use scripts/data_tool.py (see NOTES.md).\n"
+             "Run with --force-regenerate only if you really want to rebuild from scratch (git checkout restores the data).")
+sys.argv.remove("--force-regenerate")
+
 import json, sys, os
 import conn_common
 from conn_common import *

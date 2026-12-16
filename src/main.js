@@ -3,6 +3,7 @@ import { GlobeControls } from './globeControls.js';
 import { createRails } from './rails.js';
 import { createNetworkTool } from './network.js';
 import { createRoutesViewer } from './routes.js';
+import { createCityModels } from './cityModels.js';
 import { createCitySelector } from './cities.js';
 import { createDecor, SEG_W, SEG_H, SHOW_BELOW } from './decor.js';
 
@@ -175,7 +176,10 @@ mat.onBeforeCompile = (sh) => {
 };
 const globe = new THREE.Mesh(new THREE.SphereGeometry(1, SEG_W, SEG_H), mat);
 globe.rotation.y = -Math.PI / 2;
-const decor = createDecor(globe, { cls: classTex.image.data, cw: classTex.image.width, ch: classTex.image.height, hgt: hm.data, hw: W, hh: H });
+const cityList = await (await fetch(import.meta.env.BASE_URL + 'cities.json')).json();
+const decor = createDecor(globe, { cls: classTex.image.data, cw: classTex.image.width, ch: classTex.image.height, hgt: hm.data, hw: W, hh: H, avoid: cityList });
+const cityModels = createCityModels({ globe, decor, cities: cityList });
+cityModels.root.visible = !(SELECT_MODE || NETWORK_MODE || ROUTES_MODE);   // the tool modes show city dots instead
 const pivot = new THREE.Group();
 pivot.add(globe);
 scene.add(pivot);

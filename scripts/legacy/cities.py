@@ -1,5 +1,14 @@
 """Pick the starting city selection from Natural Earth and write public/cities.json.
 Rule: per sovereign state, n = max(1, round(population / 20M)) of its largest cities (pop_max)."""
+
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))      # the helper modules live in scripts/
+if "--force-regenerate" not in sys.argv:
+    sys.exit("LEGACY GENERATOR - not needed any more. public/cities.json and public/connections.json are the hand-curated ground truth\n"
+             "and this script would overwrite them. To add/remove cities or connections use scripts/data_tool.py (see NOTES.md).\n"
+             "Run with --force-regenerate only if you really want to rebuild from scratch (git checkout restores the data).")
+sys.argv.remove("--force-regenerate")
+
 import json, os, urllib.request
 
 BASE = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/"
@@ -63,6 +72,8 @@ for sov, places in by.items():
                     "lon": round(p["longitude"], 3), "lat": round(p["latitude"], 3), "pop": p["pop_max"], "cap": p["adm0cap"] == 1})
 
 out.sort(key=lambda c: -c["pop"])
+from city_styles import assign      # which 3D city model fits each city
+assign(out)
 os.makedirs("public", exist_ok=True)
 json.dump(out, open("public/cities.json", "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
 print(len(out), "cities,", len(by), "countries;", os.path.getsize("public/cities.json"), "bytes")

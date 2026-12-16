@@ -8,7 +8,7 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 const D2R = Math.PI / 180;
 const LIFT = 0.008;            // line height above the terrain
 const ARC_STEP = 0.008;        // radians between line samples
-const STORE = 'culinary-globe.connections', STORE_DEL = 'culinary-globe.deleted';
+const STORE_PREFIX = 'culinary-globe.';
 const TYPES = {
   rail: { color: 0xffffff, label: 'Rail', width: 3.5, dashed: false },
   road: { color: 0xff9f1c, label: 'Road', width: 3.5, dashed: false },
@@ -19,6 +19,7 @@ const NO_NET = new THREE.Color(0x77797f);
 export async function createNetworkTool({ globe, camera, renderer, decor, controls, baseUrl }) {
   const cities = await (await fetch(baseUrl + 'cities.json')).json();
   const rails = await (await fetch(baseUrl + 'rails.json')).json();
+  const committedRaw = (await (await fetch(baseUrl + 'connections.json')).json()).connections;
   const n = cities.length, byId = new Map(cities.map((c, i) => [c.id, i]));
   const cityNet = new Map(Object.entries(rails.cityNet).map(([id, k]) => [+id, k]));
 
@@ -80,8 +81,18 @@ export async function createNetworkTool({ globe, camera, renderer, decor, contro
   const manualLines = Object.fromEntries(Object.entries(TYPES).map(([t, s]) => [t, layer(s.width, s.dashed, false, s.color)]));
 
   // ---- state
-  let connections = [];   // { a, b, type } with a, b = city ids
-  try { connections = JSON.parse(localStorage.getItem(STORE) || '[]').filter((c) => byId.has(c.a) && byId.has(c.b) && TYPES[c.type]); } catch { /* ignore */ }
+  // The data in public/connections.json is the ground truth: the tool always starts from it. Edits made in the tool are kept in the
+  // browser only until the committed data changes (the storage key contains a fingerprint of it), so stale state can never win.
+  const committed = committedRaw.filter((c) => byId.has(c.a) && byId.has(c.b)).map(({ a, b, type }) => ({ a, b, type }));
+  const fingerprint = (() => {
+    const text = committed.map((c) => `${Math.min(c.a, c.b)}-${Math.max(c.a, c.b)}-${c.type}`).sort().join('|');
+    let h = 0; for (let i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) | 0;
+    return `${(h >>> 0).toString(36)}.${committed.length}`;
+  })();
+  const STORE = `${STORE_PREFIX}connections.${fingerprint}`, STORE_DEL = `${STORE_PREFIX}deleted.${fingerprint}`;
+  try { Object.keys(localStorage).filter((k) => k.startsWith(STORE_PREFIX) && k !== STORE && k !== STORE_DEL).forEach((k) => localStorage.removeItem(k)); } catch { /* ignore */ }
+  let connections = committed.map((c) => ({ ...c }));   // { a, b, type } with a, b = city ids
+  try { const saved = localStorage.getItem(STORE); if (saved) connections = JSON.parse(saved).filter((c) => byId.has(c.a) && byId.has(c.b) && TYPES[c.type]); } catch { /* ignore */ }
   let deleted = new Set();
   try { deleted = new Set(JSON.parse(localStorage.getItem(STORE_DEL) || '[]').filter((id) => byId.has(id) && byId.get(id) !== zurich)); } catch { /* ignore */ }
   connections = connections.filter((c) => !deleted.has(c.a) && !deleted.has(c.b));

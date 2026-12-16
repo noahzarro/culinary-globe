@@ -5,7 +5,7 @@ import numpy as np
 UA = {"User-Agent": "culinary-globe/0.1 (personal project)"}
 CACHE = "data/conn_cache"
 MISSES = []                           # uncached requests seen in offline mode
-EXPORT = "connections (1).json"       # exported from the network tool (?mode=network)
+EXPORT = "scripts/legacy/connections-export.json"   # the export the data was originally built from (legacy generator input)
 
 def load_inputs(path=EXPORT):
     cities = {c["id"]: c for c in json.load(open("public/cities.json", encoding="utf-8"))}

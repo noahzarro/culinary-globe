@@ -108,3 +108,5 @@ export const TYPES = {
   grass: { geo: grass, scale: 0.008 }, bush: { geo: bush, scale: 0.006 },
   sheep: { geo: sheep, scale: 0.005 }, camel: { geo: camel, scale: 0.010 }, boulder: { geo: boulder, scale: 0.007 },
 };
+
+export { part, build, box, cyl, cone, ico };
