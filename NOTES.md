@@ -15,7 +15,7 @@ The data files are hand-curated and **committed**; nothing regenerates them. Scr
 | `public/cities.json` | the 240 cities | JSON array, one city per line, sorted by population |
 | `public/connections.json` | all connections **with their route polylines** | `{"version":1,"connections":[ ...one per line... ]}` |
 | `public/ferry-grids.json` | ferry search squares (route inspector only) | one ferry per line, key `"idA-idB"` |
-| `public/rails_tiles.json`, `rails_tiles.bin.gz` | **derived**: distance-field tiles of all rails for the terrain shader (see "Rails" below), 3 MB gz | made by `scripts/rail_tiles.py` |
+| `public/tiles_rail.*`, `tiles_road.*`, `tiles_ferry.*` (`.json` + `.bin.gz`) | **derived**: distance-field tiles of all rails / roads / ferry routes for the terrain shader (see "Tracks" below), 3.8 MB gz together | made by `scripts/track_tiles.py` |
 | `public/buildings.json` | **derived**: building layout of every city (`[kind,variant,x,z,rot]` in model units, one city per line) | made by `scripts/city_layout.py` |
 | `public/landcover_cities.png` | **derived**: copy of `landcover.png` with class 10 (`city`) painted around every building | made by `scripts/city_ground.py` |
 | `public/height.png`, `landcover.png`, `tex/*.jpg` | terrain, land-cover class map, textures (one-time products of `scripts/elevation.py`, `landcover.py`, `textures.py`) | images |
@@ -68,25 +68,23 @@ after changing `KINDS/PLAN` in `city_layout.py`. `KINDS` (kind -> variants, radi
 (`/models.html`) shows every kind/variant. Roads and plazas of the old single models are gone (flat slabs do not follow terrain).
 Ground resolution is the class map (about 10 km/pixel, a house is 2 px): the ground is a soft blob around the buildings, not exact.
 
-## Rails (`conn_curve.py` -> `rail_tiles.py` -> shader in `main.js`, trains in `rails.js`)
-Every rail connection has its fine route `pts` and a coarse smooth `curve`: a chain of cubic Beziers in lon/lat, `[P0,C1,C2,P1,C1,C2,P2,...]` (3n+1 points,
+## Tracks: rails, roads, ferries (`conn_curve.py` -> `track_tiles.py` -> shader in `main.js`; vehicles in `rails.js`, `roads.js`, `ferries.js`)
+Every rail **and road** connection has its fine route `pts` and a coarse smooth `curve`: a chain of cubic Beziers in lon/lat, `[P0,C1,C2,P1,C1,C2,P2,...]` (3n+1 points,
 C1-continuous, starts/ends exactly at the cities). It is made in `scripts/conn_curve.py` by (1) sampling the fine route at equal distances (`SPACING_KM` = 33 km, so
 Paris-Zürich gets about 15 points; Istanbul-Ankara 17 pieces), (2) two light smoothing passes over those points (ends fixed), (3) a Catmull-Rom spline through them,
 written as Beziers. Spurs and zig-zags smaller than the spacing vanish; the curve stays about 3-6 km (max ~25 km) from the fine route, `validate` warns above 30 km.
 The automatic rails' `pts` are traced by `scripts/ne_rails.py` (`data_tool.py ne-routes [--apply]`) along the **raw** Natural Earth lines
 (`data/ne_10m_railroads.geojson`, all 1.4 M original vertices kept; the first version used a graph snapped to a 2 km grid, which made the routes jagged):
 shortest path from city to city through the raw lines (line ends joined within 2.5 km), thinned to 0.25 km. (An earlier Schneider fit of the
-curve was also too edgy and was dropped.) `data_tool.py conn-add ... rail` fits it automatically;
-`data_tool.py curves [--spacing KM]` refits all rails and rebuilds the tiles. The old `rails.json` was merged into `connections.json` (as `src: "ne"` rails) and
+curve was also too edgy and was dropped.) `data_tool.py conn-add ... rail|road` fits it automatically;
+`data_tool.py curves [--spacing KM]` refits all rails and roads and rebuilds the tiles (every add / remove rebuilds the tiles). The old `rails.json` was merged into `connections.json` (as `src: "ne"` rails) and
 deleted; `network.js` / `routes.js` derive the networks from them.
-The track is **part of the terrain texture**, as an analytic distance field (`scripts/rail_tiles.py`): equirectangular grid of 16384 x 8192 px (2.4 km/px), cut into
+The tracks are **part of the terrain texture**, as analytic distance fields (`scripts/track_tiles.py`, one atlas per kind): equirectangular grid of 16384 x 8192 px (2.4 km/px), cut into
 32 px tiles, **only tiles within 16 km of a track are stored** (about 3900 tiles in one 4080 x 1122 RGBA atlas with a 1 px border, no mipmaps, bilinear). Per texel:
 R = distance to the nearest track centre line (unsigned! a sign flips between neighbouring tracks and draws false hairlines), G/B = cos/sin of the sleeper phase.
-`loadRailTiles()` in `main.js` builds the atlas + a 512x256 lookup texture; the terrain shader rebuilds ballast bed, sleepers and the two rails from distance and
+`loadTrackTiles(kind)` in `main.js` builds the atlas + a 512x256 lookup texture; the terrain shader rebuilds the rails (ballast bed, sleepers, two rails), roads (gravel shoulder, asphalt, dashed centre line) and ferry routes (white foam dashes, only on the sea) from distance and
 phase (`band()` = exact pixel coverage of a strip), so edges are crisp at the closest zoom and still anti-aliased far away; blended over the ground before the
-hillshade. Dimensions are in `rails_tiles.json` (same as the old 3D track). Off in the tool modes (`uRailOn`). Rails are a blocking zone for scenery: `decor.js` samples the rail curves (`src/curve.js`, shared with `rails.js`) into a lon/lat grid and drops every tree/rock/grass/herd whose model comes within the bed half-width (11.5 km) plus its own radius of a track (roaming sheep/camels may still cross). `rails.js` only draws the animated trains
-(one per rail connection, 318), following the same curves (same Bezier maths as `conn_curve.sample`).
-Roads and ferries have no `curve` yet (ferries are already smooth curves).
+hillshade. Dimensions are in `tiles_<kind>.json` (`KINDS` in `track_tiles.py`). Rails are drawn over roads over ground, ferry dashes last (and masked to the sea). Off in the tool modes (`uTrackOn`). Ferries are **not smoothed**: their default-variant polyline is used as is (`conn_curve.polyline_chain`), and the city->port access roads of port-mode ferries are drawn as roads. Rails and roads are a blocking zone for scenery (`blockers` in `createDecor`, half width 11.5 / 9.5 km): `decor.js` samples the curves (`src/curve.js`, shared with `rails.js`) into a lon/lat grid and drops every tree/rock/grass/herd whose model comes within the bed half-width (11.5 km) plus its own radius of a track (roaming sheep/camels may still cross). Vehicles follow the same chains (`src/curve.js` = Bezier maths of `conn_curve.sample`, `src/track.js` = placing/ping-pong): `rails.js` trains (one on every 4th rail connection, `TRAIN_EVERY`), `roads.js` beat-up buses (faded paint, rust, cracked window, hanging bumper, crooked luggage on the roof, dents, rocking; about one per 500 km of road), `ferries.js` ferries (one per 400 km of route, rolling and pitching).
 
 ## Where connection geometry comes from (`scripts/conn_*.py`, used by data_tool)
 * **Road** `conn_road.py`: OSRM public demo (`router.project-osrm.org`), driving profile, ferry-free first, ferry as flagged fallback.

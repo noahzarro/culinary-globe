@@ -7,7 +7,7 @@ The data files are the source of truth (hand-curated, in version control, never 
   public/ferry-grids.json   ferry search debug data (route inspector only)
   (connections.json: rail connections with "src":"ne" are the automatic Natural Earth rails (the 'networks' of the network tool: not
    editable there, apply-export leaves them alone); all others are the hand-made ones. `pts` = fine route from the routing servers, `curve` = smooth coarse Bezier path fitted to it, see conn_curve.py;
-   rail connections get their curve automatically, the rail texture tiles public/rails_tiles.* are rebuilt by scripts/rail_tiles.py)
+   rail and road connections get their curve automatically, the rail / road / ferry texture tiles public/tiles_*.* are rebuilt by scripts/track_tiles.py)
   public/buildings.json     derived: the building layout of every city (scripts/city_layout.py), with public/landcover_cities.png
                             (scripts/city_ground.py) = the land-cover map plus the city ground. city-add / city-remove / city-style
                             rebuild both (deterministic, seeded with the city id, so the other cities do not change).
@@ -17,7 +17,7 @@ Commands
   validate                         check integrity (exit code 1 on errors)
   report                           list every connection that is not clean (the "problem report")
   list cities|connections [-v]     print the data
-  curves [--spacing KM]            (re)fit the smooth `curve` of all rail connections and rebuild the rail texture tiles
+  curves [--spacing KM]            (re)fit the smooth `curve` of all rail and road connections and rebuild the track texture tiles
   ne-routes [--apply]              re-trace the automatic (Natural Earth) rails along the raw railroad lines, refit their curves (dry run unless --apply)
   format                           rewrite all files in the canonical one-entry-per-line format (idempotent)
 
@@ -106,7 +106,7 @@ def make_item(a, b, typ, r, grids):
     item = {"a": a, "b": b, "type": typ, "status": r["status"]}
     for k in KEYS[1:]:
         if r.get(k): item[k] = r[k]
-    if typ == "rail": add_curve(item)
+    if typ in ("rail", "road"): add_curve(item)
     if typ == "ferry":                                     # both ferry modes; search grids go to their own file
         v = r["variants"]
         grids[f"{a}-{b}"] = {m: v[m].pop("grid") for m in v if v[m].get("grid")}
@@ -157,13 +157,14 @@ def refresh_art(d):
         if stats[key]: print(f"note: {text}: {', '.join(stats[key])}")
 
 def refresh_rails(d):
-    import rail_tiles
-    rail_tiles.build(d.conns, DATA)
+    """rebuild the rail / road / ferry texture tiles"""
+    import track_tiles
+    track_tiles.build(d.conns, DATA)
 
 def cmd_curves(d, args):
     import conn_curve
     for c in d.conns:
-        if c["type"] != "rail": continue
+        if c["type"] not in ("rail", "road") or not c.get("pts"): continue
         add_curve(c, args.spacing)
         dev = conn_curve.deviation_km(c["curve"], c["pts"])
         print(f'{label(d, c):<45} {c["km"]:>6} km  {(len(c["curve"]) - 1) // 3:>3} pieces  deviation max {dev[0]:.1f} km, mean {dev[1]:.1f} km')
@@ -216,9 +217,9 @@ def cmd_validate(d, args):
             if gc_km(*c["pts"][0], A["lon"], A["lat"]) > 2 or gc_km(*c["pts"][-1], B["lon"], B["lat"]) > 2: errs.append(f"{label(d, c)}: route does not start/end at the cities")
             for i, j in c.get("gaps", []):
                 if not (0 <= i < j < len(c["pts"])): errs.append(f"{label(d, c)}: bad gap indices")
-            if c["type"] == "rail":
+            if c["type"] in ("rail", "road"):
                 cu = c.get("curve")
-                if not cu or len(cu) % 3 != 1 or len(cu) < 4: errs.append(f"{label(d, c)}: rail without a valid smooth curve (run 'curves')"); continue
+                if not cu or len(cu) % 3 != 1 or len(cu) < 4: errs.append(f"{label(d, c)}: {c['type']} without a valid smooth curve (run 'curves')"); continue
                 if gc_km(*cu[0], A["lon"], A["lat"]) > 2 or gc_km(*cu[-1], B["lon"], B["lat"]) > 2: errs.append(f"{label(d, c)}: curve does not start/end at the cities")
                 import conn_curve
                 dev = conn_curve.deviation_km(cu, c["pts"])[0]
@@ -307,7 +308,7 @@ def cmd_conn_add(d, args):
     item, r = add_connection(d, ca, cb, args.type, args.replace)
     if item is None: print(f'NO ROUTE: {ca["name"]} - {cb["name"]} ({args.type}): {r.get("note")}'); return 2
     d.save(); print("added", describe(d, item))
-    if args.type == "rail": refresh_rails(d)
+    refresh_rails(d)
     return 0
 
 def cmd_conn_remove(d, args):
@@ -316,7 +317,7 @@ def cmd_conn_remove(d, args):
     if not hits: die("no such connection")
     for x in hits: print("removed", label(d, x)); remove_connection(d, x)
     d.save()
-    if any(x["type"] == "rail" for x in hits): refresh_rails(d)
+    refresh_rails(d)
     return 0
 
 def cmd_apply_export(d, args):

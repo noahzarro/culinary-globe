@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { GlobeControls } from './globeControls.js';
 import { createRails } from './rails.js';
+import { createRoads } from './roads.js';
+import { createFerries } from './ferries.js';
+import { connectionChains } from './curve.js';
 import { createNetworkTool } from './network.js';
 import { createRoutesViewer } from './routes.js';
 import { createCityModels } from './cityModels.js';
@@ -99,15 +102,16 @@ async function loadHeight() {
   return { data: h, width: c.width, height: c.height };
 }
 
-// Rails are painted into the terrain: scripts/rail_tiles.py stores a distance field of all tracks (signed lateral distance + sleeper phase)
-// in small tiles of one atlas, only where track is. The shader below rebuilds ballast bed, sleepers and the two rails from it, anti-aliased
-// for the current zoom. rails_tiles.json says which world tile sits in which atlas cell, rails_tiles.bin.gz holds the pixels (gzip, raw RGBA).
-async function loadRailTiles() {
-  const base = import.meta.env.BASE_URL, meta = await (await fetch(base + 'rails_tiles.json')).json();
+// Rails, roads and ferry routes are painted into the terrain: scripts/track_tiles.py stores a distance field of all tracks of a kind (distance to the
+// centre line + phase along it) in small tiles of one atlas, only where track is. The shader below rebuilds the rails (bed, sleepers, two rails), the
+// roads (shoulder, asphalt, dashed centre line) and the ferry routes (foam dashes) from it, anti-aliased for the current zoom.
+// tiles_<kind>.json says which world tile sits in which atlas cell, tiles_<kind>.bin.gz holds the pixels (gzip, raw RGBA).
+async function loadTrackTiles(kind) {
+  const base = import.meta.env.BASE_URL, meta = await (await fetch(base + `tiles_${kind}.json`)).json();
   const n = meta.tiles.length, W = meta.cols * meta.cell, H = meta.rows * meta.cell;
   let data = new Uint8Array(4);                                       // 1 empty texel when there is no track
   if (n) {
-    const res = await fetch(base + 'rails_tiles.bin.gz');
+    const res = await fetch(base + `tiles_${kind}.bin.gz`);
     const stream = res.headers.get('content-encoding') ? res.body : res.body.pipeThrough(new DecompressionStream('gzip'));
     data = new Uint8Array(await new Response(stream).arrayBuffer());
   }
@@ -124,8 +128,14 @@ async function loadRailTiles() {
   index.minFilter = index.magFilter = THREE.NearestFilter; index.needsUpdate = true;
   return { meta, atlas, index, size: new THREE.Vector2(n ? W : 1, n ? H : 1) };
 }
+// shader uniforms of one kind: P = 'Rail' | 'Road' | 'Ferry', dims = [4 numbers, 2 numbers] in km from the tile json
+const trackUniforms = (P, t, d4, d2) => ({
+  [`u${P}Atlas`]: { value: t.atlas }, [`u${P}Idx`]: { value: t.index }, [`u${P}Size`]: { value: t.size },
+  [`u${P}Info`]: { value: new THREE.Vector4(t.meta.tile, t.meta.pad, t.meta.cell, t.meta.range) },
+  [`u${P}Dims`]: { value: new THREE.Vector4(...d4) }, [`u${P}Dims2`]: { value: new THREE.Vector2(...d2) },
+});
 
-const [hm, classTex, layerTex, rail] = await Promise.all([loadHeight(), loadLandcover(), loadTextureArray(), loadRailTiles()]);
+const [hm, classTex, layerTex, railT, roadT, ferryT] = await Promise.all([loadHeight(), loadLandcover(), loadTextureArray(), loadTrackTiles('rail'), loadTrackTiles('road'), loadTrackTiles('ferry')]);
 const W = hm.width, H = hm.height;
 const heightTex = new THREE.DataTexture(hm.data, W, H, THREE.RedFormat, THREE.HalfFloatType);
 heightTex.minFilter = heightTex.magFilter = THREE.LinearFilter;
@@ -140,10 +150,10 @@ mat.onBeforeCompile = (sh) => {
     uTint: { value: TINT }, uClassSize: { value: new THREE.Vector2(classTex.image.width, classTex.image.height) },
     uHeightTexel: { value: new THREE.Vector2(1 / W, 1 / H) },
     uRepeat: { value: TEX_REPEAT },
-    uRailAtlas: { value: rail.atlas }, uRailIdx: { value: rail.index }, uRailRes: { value: new THREE.Vector2(...rail.meta.res) }, uRailAtlasSize: { value: rail.size },
-    uRailTile: { value: rail.meta.tile }, uRailPad: { value: rail.meta.pad }, uRailCell: { value: rail.meta.cell }, uRailRange: { value: rail.meta.range }, uRailOn: { value: TOOL_MODE ? 0 : 1 },   // the tool modes show abstract lines instead of tracks
-    uRailDims: { value: new THREE.Vector4(rail.meta.dims.bed, rail.meta.dims.gauge, rail.meta.dims.rail, rail.meta.dims.gap) },
-    uRailDims2: { value: new THREE.Vector2(rail.meta.dims.sleeperLen, rail.meta.dims.sleeper) },
+    uTrackRes: { value: new THREE.Vector2(...railT.meta.res) }, uTrackOn: { value: TOOL_MODE ? 0 : 1 },   // the tool modes show abstract lines instead of tracks
+    ...trackUniforms('Rail', railT, [railT.meta.dims.bed, railT.meta.dims.gauge, railT.meta.dims.rail, railT.meta.dims.gap], [railT.meta.dims.sleeperLen, railT.meta.dims.sleeper]),
+    ...trackUniforms('Road', roadT, [roadT.meta.dims.shoulder, roadT.meta.dims.asphalt, roadT.meta.dims.line, roadT.meta.dims.gap], [roadT.meta.dims.dash, 0]),
+    ...trackUniforms('Ferry', ferryT, [ferryT.meta.dims.line, ferryT.meta.dims.dash, ferryT.meta.dims.gap, 0], [0, 0]),
   });
   sh.vertexShader = `uniform sampler2D uHeight; varying vec2 vUvG;\n` + sh.vertexShader.replace(
     '#include <begin_vertex>',
@@ -155,8 +165,19 @@ mat.onBeforeCompile = (sh) => {
     precision highp sampler2DArray;
     uniform sampler2D uHeight, uClass; uniform sampler2DArray uLayers;
     uniform vec3 uTint[11]; uniform vec2 uClassSize, uHeightTexel; uniform float uRepeat;
-    uniform sampler2D uRailAtlas, uRailIdx; uniform vec2 uRailRes, uRailAtlasSize, uRailDims2; uniform vec4 uRailDims;
-    uniform float uRailTile, uRailPad, uRailCell, uRailRange, uRailOn;
+    uniform sampler2D uRailAtlas, uRailIdx, uRoadAtlas, uRoadIdx, uFerryAtlas, uFerryIdx;
+    uniform vec2 uTrackRes, uRailSize, uRoadSize, uFerrySize, uRailDims2, uRoadDims2;
+    uniform vec4 uRailInfo, uRailDims, uRoadInfo, uRoadDims, uFerryInfo, uFerryDims;
+    uniform float uTrackOn;
+    // distance field lookup of one track kind: world pixel -> tile -> atlas cell -> distance to the centre line (km) and phase along it (in periods)
+    bool trackField(sampler2D atlas, sampler2D idx, vec4 info, vec2 asize, vec2 rp, out float d, out float ph) {
+      vec2 tile = floor(rp / info.x);
+      vec2 cell = texelFetch(idx, ivec2(mod(tile.x, uTrackRes.x / info.x), clamp(tile.y, 0.0, uTrackRes.y / info.x - 1.0)), 0).rg;
+      if (cell.x < 0.5) return false;
+      vec4 t = textureLod(atlas, ((cell - vec2(1.0, 0.0)) * info.z + (rp - tile * info.x + info.y)) / asize, 0.0);
+      d = t.r * info.w; ph = atan(t.b * 2.0 - 1.0, t.g * 2.0 - 1.0) / 6.2831853;
+      return true;
+    }
     // share of a pixel (width pk) covered by a band of width w whose centre is x away from the pixel centre (all in km)
     float band(float x, float w, float pk) { return clamp((min(x + 0.5 * pk, 0.5 * w) - max(x - 0.5 * pk, -0.5 * w)) / pk, 0.0, 1.0); }
     varying vec2 vUvG;
@@ -192,26 +213,40 @@ mat.onBeforeCompile = (sh) => {
       col = mix(col, layerColor(7, vec3(tuv, 7.0), dx, dy), sn);
       // sea: below the coastline elevation decides, whatever the class map says
       col = mix(col, waterColor(min(e, -1.0)), 1.0 - smoothstep(-40.0, 5.0, e));
-      // rails (distance-field tiles from scripts/rail_tiles.py): world pixel -> tile -> atlas cell -> distance + phase -> bed, sleepers, rails
-      vec2 rp = vec2(vUvG.x * uRailRes.x, (1.0 - vUvG.y) * uRailRes.y);
+      // roads, rails, ferry routes (distance-field tiles from scripts/track_tiles.py)
+      vec2 rp = vec2(vUvG.x * uTrackRes.x, (1.0 - vUvG.y) * uTrackRes.y);
       float rlat = (vUvG.y - 0.5) * 3.14159265;
-      vec2 kmPx = vec2(2.0 * 3.14159265 * 6371.0 / uRailRes.x * cos(rlat), 3.14159265 * 6371.0 / uRailRes.y);   // km per world pixel
+      vec2 kmPx = vec2(2.0 * 3.14159265 * 6371.0 / uTrackRes.x * cos(rlat), 3.14159265 * 6371.0 / uTrackRes.y);   // km per world pixel
       float pk = max(length(dFdx(rp) * kmPx), length(dFdy(rp) * kmPx)) + 1e-3;                                  // km per screen pixel
-      vec2 rtile = floor(rp / uRailTile);
-      vec2 rcell = texelFetch(uRailIdx, ivec2(mod(rtile.x, uRailRes.x / uRailTile), clamp(rtile.y, 0.0, uRailRes.y / uRailTile - 1.0)), 0).rg;
-      if (rcell.x > 0.5 && uRailOn > 0.5) {
-        vec4 rt = textureLod(uRailAtlas, ((rcell - vec2(1.0, 0.0)) * uRailCell + (rp - rtile * uRailTile + uRailPad)) / uRailAtlasSize, 0.0);
-        float d = rt.r * uRailRange;
-        float gap = uRailDims.w, ph = atan(rt.b * 2.0 - 1.0, rt.g * 2.0 - 1.0) / 6.2831853;      // sleeper position in gaps along the track
-        float fc = (fract(ph - 0.5 * uRailDims2.y / gap + 0.5) - 0.5) * gap;                      // km from the nearest sleeper centre
-        float bed = band(d, uRailDims.x, pk);
-        float rails = band(d - 0.5 * uRailDims.y, uRailDims.z, pk) + band(d + 0.5 * uRailDims.y, uRailDims.z, pk);
-        float across = band(d, uRailDims2.x, pk);
-        float slp = mix(band(fc, uRailDims2.y, pk), uRailDims2.y / gap, smoothstep(0.3, 0.8, pk / gap)) * across;
-        vec3 tc = srgb(vec3(155.0, 143.0, 128.0));
-        tc = mix(tc, srgb(vec3(90.0, 70.0, 50.0)), clamp(slp / max(bed, 1e-3), 0.0, 1.0));
-        tc = mix(tc, srgb(vec3(201.0, 204.0, 212.0)), clamp(rails / max(bed, 1e-3), 0.0, 1.0));
-        col = mix(col, tc, bed);
+      float td, tph;
+      if (uTrackOn > 0.5) {
+        if (trackField(uRoadAtlas, uRoadIdx, uRoadInfo, uRoadSize, rp, td, tph)) {               // road: gravel shoulder, asphalt, dashed centre line
+          float gap = uRoadDims.w, shoulder = band(td, uRoadDims.x, pk), asphalt = band(td, uRoadDims.y, pk);
+          float fc = (fract(tph - 0.5 * uRoadDims2.x / gap + 0.5) - 0.5) * gap;
+          float dash = mix(band(fc, uRoadDims2.x, pk), uRoadDims2.x / gap, smoothstep(0.3, 0.8, pk / gap)) * band(td, uRoadDims.z, pk);
+          vec3 tc = srgb(vec3(150.0, 142.0, 126.0));
+          tc = mix(tc, srgb(vec3(62.0, 64.0, 70.0)), clamp(asphalt / max(shoulder, 1e-3), 0.0, 1.0));
+          tc = mix(tc, srgb(vec3(232.0, 214.0, 120.0)), clamp(dash / max(shoulder, 1e-3), 0.0, 1.0));
+          col = mix(col, tc, shoulder);
+        }
+        if (trackField(uRailAtlas, uRailIdx, uRailInfo, uRailSize, rp, td, tph)) {               // rail: ballast bed, sleepers, two rails
+          float gap = uRailDims.w;
+          float fc = (fract(tph - 0.5 * uRailDims2.y / gap + 0.5) - 0.5) * gap;                  // km from the nearest sleeper centre
+          float bed = band(td, uRailDims.x, pk);
+          float rails = band(td - 0.5 * uRailDims.y, uRailDims.z, pk) + band(td + 0.5 * uRailDims.y, uRailDims.z, pk);
+          float across = band(td, uRailDims2.x, pk);
+          float slp = mix(band(fc, uRailDims2.y, pk), uRailDims2.y / gap, smoothstep(0.3, 0.8, pk / gap)) * across;
+          vec3 tc = srgb(vec3(155.0, 143.0, 128.0));
+          tc = mix(tc, srgb(vec3(90.0, 70.0, 50.0)), clamp(slp / max(bed, 1e-3), 0.0, 1.0));
+          tc = mix(tc, srgb(vec3(201.0, 204.0, 212.0)), clamp(rails / max(bed, 1e-3), 0.0, 1.0));
+          col = mix(col, tc, bed);
+        }
+        if (trackField(uFerryAtlas, uFerryIdx, uFerryInfo, uFerrySize, rp, td, tph)) {           // ferry route: dashed foam line, only on the sea
+          float gap = uFerryDims.z;
+          float fc = (fract(tph - 0.5 * uFerryDims.y / gap + 0.5) - 0.5) * gap;
+          float dash = mix(band(fc, uFerryDims.y, pk), uFerryDims.y / gap, smoothstep(0.3, 0.8, pk / gap)) * band(td, uFerryDims.x, pk);
+          col = mix(col, srgb(vec3(244.0, 250.0, 255.0)), dash * 0.9 * (1.0 - smoothstep(-40.0, 5.0, e)));
+        }
       }
       // hillshade from the height map (light from the north-west, fixed to the map)
       float hE = texture2D(uHeight, vUvG + vec2(uHeightTexel.x, 0.0)).r;
@@ -233,8 +268,10 @@ mat.onBeforeCompile = (sh) => {
 const globe = new THREE.Mesh(new THREE.SphereGeometry(1, SEG_W, SEG_H), mat);
 globe.rotation.y = -Math.PI / 2;
 const cityList = await (await fetch(import.meta.env.BASE_URL + 'cities.json')).json();
-const railCurves = (await (await fetch(import.meta.env.BASE_URL + 'connections.json')).json()).connections.filter((c) => c.type === 'rail' && c.curve).map((c) => c.curve);
-const decor = createDecor(globe, { cls: classTex.image.data, cw: classTex.image.width, ch: classTex.image.height, hgt: hm.data, hw: W, hh: H, avoid: cityList, rails: railCurves });
+const connections = (await (await fetch(import.meta.env.BASE_URL + 'connections.json')).json()).connections;
+const chains = connectionChains(connections);
+const decor = createDecor(globe, { cls: classTex.image.data, cw: classTex.image.width, ch: classTex.image.height, hgt: hm.data, hw: W, hh: H, avoid: cityList,
+  blockers: [{ chains: chains.rail.map((x) => x.chain), halfKm: 11.5 }, { chains: chains.road.map((x) => x.chain), halfKm: 9.5 }] });
 const buildings = await (await fetch(import.meta.env.BASE_URL + 'buildings.json')).json();
 const cityModels = createCityModels({ globe, decor, cities: cityList, buildings });
 cityModels.root.visible = !(SELECT_MODE || NETWORK_MODE || ROUTES_MODE);   // the tool modes show city dots instead
@@ -294,8 +331,10 @@ function updateGlow() {
 }
 
 const rails = await createRails({ globe, decor, baseUrl: import.meta.env.BASE_URL });
+const roads = createRoads({ globe, decor, chains });
+const ferries = createFerries({ globe, decor, chains });
 const netTool = NETWORK_MODE ? await createNetworkTool({ globe, camera, renderer, decor, controls, baseUrl: import.meta.env.BASE_URL }) : null;
-if (NETWORK_MODE || ROUTES_MODE) rails.group.visible = false;   // abstract view: no 3D tracks or trains
+if (NETWORK_MODE || ROUTES_MODE) rails.group.visible = roads.group.visible = ferries.group.visible = false;   // abstract view: no vehicles
 const routesView = ROUTES_MODE ? await createRoutesViewer({ globe, camera, renderer, decor, controls, baseUrl: import.meta.env.BASE_URL }) : null;
 const selector = SELECT_MODE ? await createCitySelector({ globe, camera, renderer, decor, baseUrl: import.meta.env.BASE_URL }) : null;
 
@@ -304,4 +343,4 @@ addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
 });
-renderer.setAnimationLoop(() => { controls.update(); updateGlow(); if (!NETWORK_MODE && !ROUTES_MODE) rails.update(performance.now() / 1000); if (SELECT_MODE) selector.update(); else if (NETWORK_MODE) netTool.update(); else if (ROUTES_MODE) routesView.update(); else decor.update(camera); renderer.render(scene, camera); });
+renderer.setAnimationLoop(() => { controls.update(); updateGlow(); if (!NETWORK_MODE && !ROUTES_MODE) { const t = performance.now() / 1000; rails.update(t); roads.update(t); ferries.update(t); } if (SELECT_MODE) selector.update(); else if (NETWORK_MODE) netTool.update(); else if (ROUTES_MODE) routesView.update(); else decor.update(camera); renderer.render(scene, camera); });

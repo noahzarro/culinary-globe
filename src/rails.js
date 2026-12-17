@@ -1,13 +1,14 @@
 import * as THREE from 'three';
-import { sampleCurve } from './curve.js';
+import { connectionChains } from './curve.js';
+import { makeSurface, makeTrack, placeOn } from './track.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 // Trains on the smooth rail curves (rail connections of public/connections.json, `curve` = chain of cubic Beziers in lon/lat,
-// see scripts/conn_curve.py). The track itself is part of the terrain texture (scripts/rail_tiles.py, shader in main.js);
+// see scripts/conn_curve.py). The track itself is part of the terrain texture (scripts/track_tiles.py, shader in main.js);
 // here only the animated trains shuttle back and forth along every rail connection.
-const D2R = Math.PI / 180;
 const STEP = 0.0008;      // sampling step along the curve (globe radius = 1)
 const LIFT = 0.0002;      // train height above the terrain surface
+const TRAIN_EVERY = 4;          // only every 4th rail connection gets a train
 const TRAIN_SPEED = 0.012;      // radians of arc per second
 const CAR_GAP = 0.0072, CARS = 3; // loco + 2 cars
 
@@ -31,22 +32,8 @@ const carGeo = () => mergeGeometries([
 
 export async function createRails({ globe, decor, baseUrl }) {
   const { connections } = await (await fetch(baseUrl + 'connections.json')).json();
-  const curves = connections.filter((c) => c.type === 'rail' && c.curve).map((c) => c.curve);
-  const { heightAt, EXAG } = decor;
-
-  const surf = (lon, lat) => {
-    const phi = ((lon + 180) / 360) * 2 * Math.PI, th = Math.PI / 2 - lat * D2R;
-    return new THREE.Vector3(-Math.cos(phi) * Math.sin(th), Math.cos(th), Math.sin(phi) * Math.sin(th))
-      .multiplyScalar(1 + heightAt(lon, lat) * EXAG + LIFT);
-  };
-
-  // sample every Bezier chain and follow the rendered terrain
-  const tracks = curves.map((c) => {
-    const P = sampleCurve(c, STEP).map(([lo, la]) => surf(lo, la));
-    const cum = new Float32Array(P.length);
-    for (let i = 1; i < P.length; i++) cum[i] = cum[i - 1] + P[i].distanceTo(P[i - 1]);
-    return { P, cum, len: cum[P.length - 1] };
-  });
+  const surf = makeSurface(decor, LIFT);
+  const tracks = connectionChains(connections).rail.filter((_, i) => i % TRAIN_EVERY === 0).map(({ chain }) => makeTrack(chain, surf, STEP));   // a train on every TRAIN_EVERY-th rail connection
 
   const group = new THREE.Group();
   // ---- trains
@@ -56,29 +43,14 @@ export async function createRails({ globe, decor, baseUrl }) {
   locos.frustumCulled = cars.frustumCulled = false;
   group.add(locos, cars);
   const phase = tracks.map(() => Math.random()), speed = tracks.map(() => 0.7 + Math.random() * 0.6);
-  const p0 = new THREE.Vector3(), t0 = new THREE.Vector3(), up = new THREE.Vector3(), side = new THREE.Vector3(), mm = new THREE.Matrix4();
-
-  function place(mesh, slot, tr, d, dir) {
-    const { P, cum } = tr;
-    d = THREE.MathUtils.clamp(d, 0, tr.len);
-    let lo = 0, hi = P.length - 1;
-    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (cum[mid] <= d) lo = mid; else hi = mid; }
-    const t = (d - cum[lo]) / Math.max(1e-9, cum[hi] - cum[lo]);
-    p0.copy(P[lo]).lerp(P[hi], t);
-    up.copy(p0).normalize();
-    t0.copy(P[hi]).sub(P[lo]).multiplyScalar(dir);
-    t0.addScaledVector(up, -t0.dot(up)).normalize();
-    side.crossVectors(t0, up);
-    mesh.setMatrixAt(slot, mm.makeBasis(t0, up, side).setPosition(p0));
-  }
   function update(time) {
     tracks.forEach((tr, i) => {
       const span = Math.max(1e-6, tr.len - CAR_GAP * CARS);
       const u = (time * TRAIN_SPEED * speed[i]) / span + phase[i];
       const w = u % 2, tri = w < 1 ? w : 2 - w, dir = w < 1 ? 1 : -1; // ping-pong along the route
       const head = CAR_GAP * (CARS - 1) + tri * span;                  // head position along the route
-      place(locos, i, tr, head, dir);
-      for (let c = 1; c < CARS; c++) place(cars, i * (CARS - 1) + c - 1, tr, head - dir * c * CAR_GAP, dir);
+      placeOn(locos, i, tr, head, dir);
+      for (let c = 1; c < CARS; c++) placeOn(cars, i * (CARS - 1) + c - 1, tr, head - dir * c * CAR_GAP, dir);
     });
     locos.instanceMatrix.needsUpdate = cars.instanceMatrix.needsUpdate = true;
   }

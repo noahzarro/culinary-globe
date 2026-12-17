@@ -8,7 +8,7 @@ A connection keeps its fine-grained route `pts` (from the routing servers, hundr
   2. SMOOTH_PASSES rounds of light smoothing of those points (the end points stay), which takes out the remaining sharp corners,
   3. a Catmull-Rom spline through the points, written as cubic Beziers (C1-continuous, passes through every point).
 The curve starts and ends at the route's end points (the cities). The renderer (src/rails.js) and the texture script
-(scripts/rail_tiles.py) both evaluate it in lon/lat space, see `sample`.
+(scripts/track_tiles.py) both evaluate it in lon/lat space, see `sample`.
 """
 import math
 import numpy as np
@@ -62,6 +62,14 @@ def fit(pts, spacing=SPACING_KM, passes=SMOOTH_PASSES):
     ll = back(np.array(ctrl))
     ll[0], ll[-1] = np.array(pts[0], float), np.array(pts[-1], float)
     return [[round(float(a), 4), round(float(b), 4)] for a, b in ll]
+
+
+def polyline_chain(pts):
+    """a polyline as a (straight) Bezier chain, so it can be drawn and sampled like a curve (used where no smoothing is wanted: ferries)"""
+    p = np.array(pts, float)
+    out = [p[0]]
+    for a, b in zip(p[:-1], p[1:]): out += [a + (b - a) / 3, a + 2 * (b - a) / 3, b]
+    return [[float(x), float(y)] for x, y in out]
 
 
 def sample(curve, step_km=1.0):

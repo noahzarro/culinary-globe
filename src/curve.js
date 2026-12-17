@@ -16,3 +16,27 @@ export function sampleCurve(c, step) {
   out.push(c[c.length - 1]);
   return out;
 }
+
+// a polyline as a straight Bezier chain (ferries are not smoothed), same as conn_curve.polyline_chain
+export function polylineChain(pts) {
+  const out = [pts[0]];
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const a = pts[i], b = pts[i + 1];
+    out.push([a[0] + (b[0] - a[0]) / 3, a[1] + (b[1] - a[1]) / 3], [a[0] + (2 * (b[0] - a[0])) / 3, a[1] + (2 * (b[1] - a[1])) / 3], b);
+  }
+  return out;
+}
+
+// all chains by kind, as drawn into the track textures: rail / road curves, the default variant of every ferry, port-access roads
+export function connectionChains(connections) {
+  const out = { rail: [], road: [], ferry: [] };
+  for (const c of connections) {
+    if ((c.type === 'rail' || c.type === 'road') && c.curve) out[c.type].push({ chain: c.curve, km: c.km, c });
+    else if (c.type === 'ferry') {
+      const v = (c.variants || {})[c.mode] || {};
+      if (v.pts && v.pts.length > 1) out.ferry.push({ chain: polylineChain(v.pts), km: v.km || c.km, c });
+      for (const pts of Object.values(v.access || {})) if (pts.length > 1) out.road.push({ chain: polylineChain(pts), km: 0, c });
+    }
+  }
+  return out;
+}
