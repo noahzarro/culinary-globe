@@ -4,17 +4,13 @@ import { createRails } from './rails.js';
 import { createRoads } from './roads.js';
 import { createFerries } from './ferries.js';
 import { connectionChains } from './curve.js';
-import { createNetworkTool } from './network.js';
-import { createRoutesViewer } from './routes.js';
 import { createCityModels } from './cityModels.js';
-import { createCitySelector } from './cities.js';
+import { createCityLabels } from './labels.js';
+import { DATA, EDIT } from './dataBase.js';
 import { createDecor, SEG_W, SEG_H, SHOW_BELOW } from './decor.js';
 
 const Z = 3, N = 2 ** Z, T = 256;
 const info = document.getElementById('info');
-const MODE = new URLSearchParams(location.search).get('mode');
-const SELECT_MODE = MODE === 'select', NETWORK_MODE = MODE === 'network', ROUTES_MODE = MODE === 'routes';
-const TOOL_MODE = SELECT_MODE || NETWORK_MODE || ROUTES_MODE;
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -39,14 +35,14 @@ const TINT = [
 ].map((t) => new THREE.Vector3(...t));
 const TEX_SIZE = 512, TEX_REPEAT = 220;
 
-function loadImage(url) {
+function loadImage(url, base = import.meta.env.BASE_URL) {
   const img = new Image();
-  img.src = import.meta.env.BASE_URL + url;
+  img.src = base + url;
   return img.decode().then(() => img);
 }
 
 async function loadLandcover() {
-  const img = await loadImage('landcover_cities.png');
+  const img = await loadImage('landcover_cities.png', DATA);
   const c = document.createElement('canvas');
   c.width = img.width; c.height = img.height;
   const ctx = c.getContext('2d', { willReadFrequently: true });
@@ -107,7 +103,7 @@ async function loadHeight() {
 // roads (shoulder, asphalt, dashed centre line) and the ferry routes (foam dashes) from it, anti-aliased for the current zoom.
 // tiles_<kind>.json says which world tile sits in which atlas cell, tiles_<kind>.bin.gz holds the pixels (gzip, raw RGBA).
 async function loadTrackTiles(kind) {
-  const base = import.meta.env.BASE_URL, meta = await (await fetch(base + `tiles_${kind}.json`)).json();
+  const base = DATA, meta = await (await fetch(base + `tiles_${kind}.json`)).json();
   const n = meta.tiles.length, W = meta.cols * meta.cell, H = meta.rows * meta.cell;
   let data = new Uint8Array(4);                                       // 1 empty texel when there is no track
   if (n) {
@@ -150,7 +146,7 @@ mat.onBeforeCompile = (sh) => {
     uTint: { value: TINT }, uClassSize: { value: new THREE.Vector2(classTex.image.width, classTex.image.height) },
     uHeightTexel: { value: new THREE.Vector2(1 / W, 1 / H) },
     uRepeat: { value: TEX_REPEAT },
-    uTrackRes: { value: new THREE.Vector2(...railT.meta.res) }, uTrackOn: { value: TOOL_MODE ? 0 : 1 },   // the tool modes show abstract lines instead of tracks
+    uTrackRes: { value: new THREE.Vector2(...railT.meta.res) }, uTrackOn: { value: 1 },
     ...trackUniforms('Rail', railT, [railT.meta.dims.bed, railT.meta.dims.gauge, railT.meta.dims.rail, railT.meta.dims.gap], [railT.meta.dims.sleeperLen, railT.meta.dims.sleeper]),
     ...trackUniforms('Road', roadT, [roadT.meta.dims.shoulder, roadT.meta.dims.asphalt, roadT.meta.dims.line, roadT.meta.dims.gap], [roadT.meta.dims.dash, 0]),
     ...trackUniforms('Ferry', ferryT, [ferryT.meta.dims.line, ferryT.meta.dims.dash, ferryT.meta.dims.gap, 0], [0, 0]),
@@ -267,22 +263,26 @@ mat.onBeforeCompile = (sh) => {
 };
 const globe = new THREE.Mesh(new THREE.SphereGeometry(1, SEG_W, SEG_H), mat);
 globe.rotation.y = -Math.PI / 2;
-const cityList = await (await fetch(import.meta.env.BASE_URL + 'cities.json')).json();
-const connections = (await (await fetch(import.meta.env.BASE_URL + 'connections.json')).json()).connections;
+const cityList = await (await fetch(DATA + 'cities.json')).json();
+const connections = (await (await fetch(DATA + 'connections.json')).json()).connections;
 const chains = connectionChains(connections);
 const decor = createDecor(globe, { cls: classTex.image.data, cw: classTex.image.width, ch: classTex.image.height, hgt: hm.data, hw: W, hh: H, avoid: cityList,
   blockers: [{ chains: chains.rail.map((x) => x.chain), halfKm: 11.5 }, { chains: chains.road.map((x) => x.chain), halfKm: 9.5 }] });
-const buildings = await (await fetch(import.meta.env.BASE_URL + 'buildings.json')).json();
+const buildings = await (await fetch(DATA + 'buildings.json')).json();
 const cityModels = createCityModels({ globe, decor, cities: cityList, buildings });
-cityModels.root.visible = !(SELECT_MODE || NETWORK_MODE || ROUTES_MODE);   // the tool modes show city dots instead
+const labels = createCityLabels({ globe, camera, decor, cities: cityList });
 const pivot = new THREE.Group();
 pivot.add(globe);
 scene.add(pivot);
-const controls = new GlobeControls(camera, renderer.domElement, pivot, { min: 1.05, max: TOOL_MODE ? 4 : SHOW_BELOW - 0.01, maxLat: 80 });
+const controls = new GlobeControls(camera, renderer.domElement, pivot, { min: 1.05, max: EDIT ? 2.6 : SHOW_BELOW - 0.01, maxLat: 80 });
 { // optional view override for testing: ?z=1.4&lon=10&lat=48
   const q = new URLSearchParams(location.search);
   camera.position.z = q.has('free') ? +q.get('z') : THREE.MathUtils.clamp(q.has('z') ? +q.get('z') : controls.max, controls.min, controls.max); // ?free skips the zoom clamp (debug)
   controls.setView(+q.get('lon') || 10, +q.get('lat') || 30);
+  try {                                                                   // the editor reloads the page after every change: come back to the same view
+    const v = EDIT && JSON.parse(sessionStorage.getItem('cg-view') || 'null');
+    if (v) { camera.position.z = THREE.MathUtils.clamp(v.z, controls.min, controls.max); controls.setView(v.lon, v.lat); }
+  } catch { /* ignore */ }
 }
 
 // Atmosphere: a glow quad behind the globe, facing the camera (which always looks down -Z).
@@ -330,17 +330,19 @@ function updateGlow() {
   scene.add(stars);
 }
 
-const rails = await createRails({ globe, decor, baseUrl: import.meta.env.BASE_URL });
+const rails = await createRails({ globe, decor, baseUrl: DATA });
 const roads = createRoads({ globe, decor, chains });
 const ferries = createFerries({ globe, decor, chains });
-const netTool = NETWORK_MODE ? await createNetworkTool({ globe, camera, renderer, decor, controls, baseUrl: import.meta.env.BASE_URL }) : null;
-if (NETWORK_MODE || ROUTES_MODE) rails.group.visible = roads.group.visible = ferries.group.visible = false;   // abstract view: no vehicles
-const routesView = ROUTES_MODE ? await createRoutesViewer({ globe, camera, renderer, decor, controls, baseUrl: import.meta.env.BASE_URL }) : null;
-const selector = SELECT_MODE ? await createCitySelector({ globe, camera, renderer, decor, baseUrl: import.meta.env.BASE_URL }) : null;
+const editor = EDIT ? await (await import('./editor.js')).createEditor({ globe, camera, renderer, controls, decor, cities: cityList, connections, chains, labels, canvas: renderer.domElement }) : null;
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
 });
-renderer.setAnimationLoop(() => { controls.update(); updateGlow(); if (!NETWORK_MODE && !ROUTES_MODE) { const t = performance.now() / 1000; rails.update(t); roads.update(t); ferries.update(t); } if (SELECT_MODE) selector.update(); else if (NETWORK_MODE) netTool.update(); else if (ROUTES_MODE) routesView.update(); else decor.update(camera); renderer.render(scene, camera); });
+renderer.setAnimationLoop(() => {
+  controls.update(); updateGlow();
+  const t = performance.now() / 1000; rails.update(t); roads.update(t); ferries.update(t);
+  decor.update(camera); labels.update(); if (editor) editor.update();
+  renderer.render(scene, camera);
+});

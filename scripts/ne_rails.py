@@ -98,3 +98,26 @@ def thin(pts):
         k = int(np.argmax(dist))
         if dist[k] > SIMPLIFY_KM: keep[a + 1 + k] = True; stack += [(a, a + 1 + k), (a + 1 + k, b)]
     return pts[keep]
+
+
+_graph = None
+
+
+def trace_pair(ca, cb):
+    """one route between two cities along the raw Natural Earth lines (same method as trace); result like conn_rail.solve"""
+    global _graph
+    _graph = _graph or load_graph()
+    coord, tree, g = _graph
+    straight = poly_km([[ca["lon"], ca["lat"]], [cb["lon"], cb["lat"]]])
+    na, nb = (tree.query(xyz(c["lon"], c["lat"])) for c in (ca, cb))
+    if min(na[0], nb[0]) * R > SNAP_KM or max(na[0], nb[0]) * R > SNAP_KM:
+        return {"status": "failed", "note": f"a city is more than {SNAP_KM:.0f} km from any Natural Earth rail line"}
+    dist, pred = csgraph.dijkstra(g, directed=False, indices=int(na[1]), return_predecessors=True, limit=max(300.0, straight * 3))
+    if not np.isfinite(dist[int(nb[1])]): return {"status": "failed", "note": "the Natural Earth rail lines do not connect these cities"}
+    path = [int(nb[1])]
+    while path[-1] != int(na[1]): path.append(int(pred[path[-1]]))
+    pts = thin(np.vstack([[ca["lon"], ca["lat"]], coord[path[::-1]], [cb["lon"], cb["lat"]]]))
+    km = poly_km(pts.tolist())
+    notes = []
+    if km / max(straight, 1) > 1.8: notes.append(f"long detour: {km:.0f} km of track for {straight:.0f} km straight line (x{km / straight:.1f})")
+    return {"status": "warn" if notes else "ok", "note": "; ".join(notes), "km": round(km), "pts": [[round(float(x), 4), round(float(y), 4)] for x, y in pts]}

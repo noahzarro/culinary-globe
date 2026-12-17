@@ -117,11 +117,25 @@ def chains_of(conns):
     return out
 
 
-def build_kind(kind, chains, data_dir="public", verbose=True):
+def _old_atlas(kind, data_dir, dims, rng):
+    """(tile -> cell index, atlas array) of the existing files if they were made with the same parameters, else None"""
+    try:
+        meta = json.load(open(os.path.join(data_dir, f"tiles_{kind}.json")))
+        if (meta["res"], meta["tile"], meta["pad"], meta["cols"], meta["range"]) != ([RES_X, RES_Y], TILE, PAD, COLS, rng) or meta["dims"] != {k: round(v, 4) for k, v in dims.items()}: return None
+        with gzip.open(os.path.join(data_dir, f"tiles_{kind}.bin.gz")) as f: raw = f.read()
+        if not meta["tiles"]: return None
+        return {tuple(t): i for i, t in enumerate(meta["tiles"])}, np.frombuffer(raw, np.uint8).reshape(meta["rows"] * CELL, COLS * CELL, 4)
+    except (OSError, ValueError, KeyError): return None
+
+
+def build_kind(kind, chains, data_dir="public", verbose=True, changed=None):
+    """changed = the chains that were added or removed since the files were written: only tiles near them are redrawn (None = all)"""
     rng, dims = KINDS[kind]["range"], KINDS[kind]["dims"]
-    tiles = []
+    tiles, redrawn = [], 0
     atlas = np.zeros((CELL, COLS * CELL, 4), np.uint8)
     if chains:
+        old = _old_atlas(kind, data_dir, dims, rng) if changed is not None else None
+        dirty = set(needed_tiles(track_samples(changed)[0], rng)) if old and changed else set()
         S, T, N, cum, first, last = track_samples(chains)
         tree, tiles = cKDTree(S), needed_tiles(S, rng)
         rows = -(-len(tiles) // COLS)
@@ -129,7 +143,11 @@ def build_kind(kind, chains, data_dir="public", verbose=True):
         atlas = np.zeros((rows * CELL, COLS * CELL, 4), np.uint8)
         for k, (tx, ty) in enumerate(tiles):
             r, c = divmod(k, COLS)
-            atlas[r * CELL:(r + 1) * CELL, c * CELL:(c + 1) * CELL] = render_tile(tx, ty, tree, S, T, N, cum, first, last, rng, dims["gap"])
+            if old and (tx, ty) in old[0] and (tx, ty) not in dirty:
+                ro, co = divmod(old[0][(tx, ty)], COLS)
+                atlas[r * CELL:(r + 1) * CELL, c * CELL:(c + 1) * CELL] = old[1][ro * CELL:(ro + 1) * CELL, co * CELL:(co + 1) * CELL]
+            else:
+                atlas[r * CELL:(r + 1) * CELL, c * CELL:(c + 1) * CELL] = render_tile(tx, ty, tree, S, T, N, cum, first, last, rng, dims["gap"]); redrawn += 1
     rows = atlas.shape[0] // CELL
     path = os.path.join(data_dir, f"tiles_{kind}.bin.gz")
     with gzip.GzipFile(path, "wb", compresslevel=9, mtime=0) as f: f.write(atlas.tobytes())
@@ -137,13 +155,20 @@ def build_kind(kind, chains, data_dir="public", verbose=True):
                "dims": {k: round(v, 4) for k, v in dims.items()}, "tiles": [list(t) for t in tiles]},
               open(os.path.join(data_dir, f"tiles_{kind}.json"), "w"), separators=(",", ":"))
     if verbose:
-        print(f"{kind}: {len(chains)} chains -> {len(tiles)} tiles, atlas {atlas.shape[1]}x{atlas.shape[0]} ({atlas.nbytes / 1e6:.1f} MB raw, {os.path.getsize(path) / 1e3:.0f} KB gz)")
+        print(f"{kind}: {len(chains)} chains -> {len(tiles)} tiles ({redrawn} redrawn), atlas {atlas.shape[1]}x{atlas.shape[0]} ({atlas.nbytes / 1e6:.1f} MB raw, {os.path.getsize(path) / 1e3:.0f} KB gz)")
     return len(tiles)
 
 
-def build(conns, data_dir="public", verbose=True, kinds=None):
+def build(conns, data_dir="public", verbose=True, kinds=None, prev_conns=None):
     chains = chains_of(conns)
-    for kind in kinds or KINDS: build_kind(kind, chains[kind], data_dir, verbose)
+    before = chains_of(prev_conns) if prev_conns is not None else None
+    for kind in kinds or KINDS:
+        changed = None
+        if before is not None:                                              # chains that exist only before or only now
+            key = lambda c: json.dumps(c, separators=(",", ":"))
+            a, b = {key(c): c for c in before[kind]}, {key(c): c for c in chains[kind]}
+            changed = [c for k, c in a.items() if k not in b] + [c for k, c in b.items() if k not in a]
+        build_kind(kind, chains[kind], data_dir, verbose, changed)
 
 
 def main():

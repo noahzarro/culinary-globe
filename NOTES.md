@@ -23,7 +23,7 @@ The data files are hand-curated and **committed**; nothing regenerates them. Scr
 **City** `{id, name, country, iso, lon, lat, pop, cap, style}`: `id` is the Natural Earth `ne_id`; everything refers to cities by it. `style` is the 3D
 model (skyscraper, western, oriental, asian, basic).
 **Connection** `{a, b, type: rail|road|ferry, status: ok|warn|failed, note, km, pts: [[lon,lat]...]}` (`pts` = the fine route from the routing servers); rail adds `gaps` (index pairs bridged by straight lines)
-and `curve` (the smooth coarse path, see "Rails"); the automatic rails have `"src":"ne"` (they are the base 'networks' of the network tool: it colours cities by them but neither edits nor exports them; `apply-export` ignores them);
+and `curve` (the smooth coarse path, see "Rails"); the automatic rails have `"src":"ne"` (`src` says where the geometry of a rail / road came from, see `scripts/geo_sources.py`);
 ferry adds `mode` (default variant) and `variants: {city, port}` each with `status/note/km/pts/method` (`port` also has `access` = city->port roads).
 Currently 358 connections: 318 rail (7 hand-made + 311 automatic Natural Earth rails, marked `"src":"ne"`, formerly `rails.json`), 20 road, 20 ferry (Bogota–Panama City was dropped on purpose: Darién gap).
 
@@ -43,16 +43,14 @@ Run from the repo root: `.venv/bin/python scripts/data_tool.py <command>` (see t
 | `city-style NAME STYLE` | change the 3D model of a city |
 | `conn-add A B rail\|road\|ferry [--replace] [--offline]` | compute the route and add it. Prints status and problems; exit 2 if no route was found (nothing changes) |
 | `conn-remove A B [TYPE]` | remove connection(s) between two cities |
-| `apply-export FILE [--apply]` | make the data match a network-tool export (`connections.json` download): removes deleted cities, removes connections the export lacks, adds new ones. **Dry run unless `--apply`** |
 | `format` | rewrite the files in the canonical one-entry-per-line format (idempotent) |
 City arguments: name (case/accent-insensitive, `zurich` finds Zürich), `Name@ISO` to disambiguate, or the numeric id.
 `--data-dir DIR` (before the command) works on a copy, e.g. to experiment: `cp -r public /tmp/pub`, then `--data-dir /tmp/pub`.
 
-Typical workflow with the owner: they edit in the **network tool** (`/?mode=network`, starts from the committed connections) and press Export;
-then `apply-export <file>` (dry run, read the plan) -> `apply-export <file> --apply` -> `validate` -> `report` -> tell the owner the problems -> commit.
+Typical workflow with the owner: they edit in the **map editor** (`/?mode=edit`, see below), which uses the same functions as this tool and writes the data back with its Commit button; by hand use the commands above.
 Adding by hand: `conn-add Lisbon Madrid rail`. New rail/road pairs need network access once; ferries are computed locally. Routes are deterministic:
 removing a connection and adding it again gives an identical entry (tested), so `--replace` is safe for recomputing one connection.
-After adding a city, give it connections with `conn-add`; it has no automatic rail membership (shows as "alone" in the network tool).
+After adding a city, give it connections with `conn-add` (the editor's "Add connection").
 Cities were originally chosen by: per country `max(1, round(population/20M))` largest, capital always, same-country cities >= 400 km apart, states < 1M ignored;
 Zürich, Istanbul, Munich, Sydney forced in. Keep this in mind when adding, but the data - not the rules - decides.
 
@@ -78,7 +76,7 @@ The automatic rails' `pts` are traced by `scripts/ne_rails.py` (`data_tool.py ne
 shortest path from city to city through the raw lines (line ends joined within 2.5 km), thinned to 0.25 km. (An earlier Schneider fit of the
 curve was also too edgy and was dropped.) `data_tool.py conn-add ... rail|road` fits it automatically;
 `data_tool.py curves [--spacing KM]` refits all rails and roads and rebuilds the tiles (every add / remove rebuilds the tiles). The old `rails.json` was merged into `connections.json` (as `src: "ne"` rails) and
-deleted; `network.js` / `routes.js` derive the networks from them.
+deleted; 
 The tracks are **part of the terrain texture**, as analytic distance fields (`scripts/track_tiles.py`, one atlas per kind): equirectangular grid of 16384 x 8192 px (2.4 km/px), cut into
 32 px tiles, **only tiles within 16 km of a track are stored** (about 3900 tiles in one 4080 x 1122 RGBA atlas with a 1 px border, no mipmaps, bilinear). Per texel:
 R = distance to the nearest track centre line (unsigned! a sign flips between neighbouring tracks and draws false hairlines), G/B = cos/sin of the sleeper phase.
@@ -116,18 +114,32 @@ Never `pkill -f <pattern>` (it kills your own shell); stop servers with `kill $(
 | URL | What |
 |---|---|
 | `/` | normal view: globe, scenery, city buildings, rails in the terrain texture + animated trains (from the rail connections of `connections.json`) |
-| `/?mode=select` | city selection tool (click toggles, export/import `selected-cities.json`; not used by any script) |
-| `/?mode=network` | network tool: networks as colored straight lines, pick two cities and add rail/road/ferry, delete cities, "find unconnected" (not in Zurich's network), export/import. Starts from `connections.json`; edits stay in the browser only until the committed data changes (storage key has a fingerprint) |
-| `/?mode=routes` | route inspector: all detailed routes, per-connection status, ferry search squares, ferry mode switch auto/city/port |
+| `/?mode=edit` (dev server only) | the **map editor**: the normal 3D map + one edit panel (remove city / remove connection / add connection / add city), see "Map editor" |
 | `/models.html` (dev server) | gallery of the 5 city models; `?el=30&az=0` camera |
 | any | `?z=1.35&lon=12&lat=47` camera; `&free=1` removes the zoom clamp (to look at the glow) |
 
+## Map editor (`/?mode=edit`, dev server only: `npm run dev`)
+`npm run dev` (vite) also starts `scripts/edit_server.py` (port 5174, `/api` is proxied; needs `.venv`). The editor is the normal 3D map plus one panel
+(`src/editor.js`) with four tools: **remove city** (click), **remove connection** (click a route, or a city to list its connections; type filter),
+**add connection** (click two cities, type rail/road/ferry, geometry source), **add city** (search box). Every change is POSTed to the server, which applies it to a
+**staging copy** of the data (`data/staging`, git-ignored; the static terrain files are symlinked): routes are looked up, `buildings.json` / city ground / track
+tiles are rebuilt (tiles incrementally: only tiles near the changed tracks, `track_tiles.build(prev_conns=...)`), the change is added to the **change list** and the
+page reloads with the staging data (`src/dataBase.js`: `DATA` = `/api/data/` in the editor) at the same view (sessionStorage `cg-view`). **Undo last** restores
+the snapshot of the step before (`data/staging_history`), **Discard all** resets the staging copy, **Commit to repo** copies the staging data files into `public/`
+(it does not run git: review and commit them yourself). Closing the page keeps pending changes (the journal is `data/staging/changes.json`).
+*Geometry sources* (`scripts/geo_sources.py`, a registry `SOURCES[type][name]`, first = default; the editor's drop-down is filled from it, the choice is stored in the
+connection as `src`; `data_tool.py conn-add --source S` too): rail = `openrail` (OpenRailRouting on OSM, online) or `naturalearth` (raw Natural Earth lines, offline, coarse);
+road = `osrm` or `valhalla` (both OSM, online); ferry has none (sea mask). Candidates to add: GraphHopper / OpenRouteService (free key), a self-hosted OSRM, GPX/GeoJSON upload.
+*City search* (`/api/search?q=`, no AI): first the local Natural Earth populated places (the dataset the cities came from, with population and capital flag), then
+Nominatim (OpenStreetMap geocoder, free, no key, max 1 request/s, shows population when OSM has it; ids = 10^10 + OSM id). The default building style comes from
+`city_styles.style_of`; name, country, population, style and capital flag are editable before adding. API: `scripts/edit_server.py` docstring.
+
 ## Source map (`src/`)
-`main.js` scene, terrain material (class texture + texture array + hillshade shader), atmosphere glow quad, stars, lighting, mode switch.
+`main.js` scene, terrain material (class texture + texture array + hillshade shader), atmosphere glow quad, stars, lighting, edit-mode hook.
 `globeControls.js` fixed-orientation (lon/lat) controls, +/-80 deg visible latitude limit that depends on zoom.
 `decor.js` scenery scatter (seeded), roaming sheep/camels, `heightAt()` = rendered-mesh height (triangle interpolation; used by everything that stands on the terrain), keeps clear of cities.
 `models.js` low-poly scenery models + the `part/build` helpers. `cityModels.js` the building models per style + `createCityModels` (places `buildings.json`).
-`rails.js` animated trains on the smooth rail curves (the track itself is texture). `cities.js` select tool. `network.js` network tool. `routes.js` inspector. `modelsDebug.js` + `models.html` model gallery.
+`labels.js` city name labels of the normal view (HTML overlay above each city, hidden on the far side, thinned by population so none overlap, every name in the same bold style; `pick()` / `screenOf()` are used by the editor). `rails.js` animated trains on the smooth rail curves (the track itself is texture). `cities.js` select tool. `network.js` network tool. `routes.js` inspector. `modelsDebug.js` + `models.html` model gallery.
 Shared constant: vertical exaggeration `0.000016` is in the terrain vertex shader (`main.js`) **and** `EXAG` in `decor.js`; keep equal.
 Mesh segments `SEG_W/SEG_H` (512x256) are shared between `main.js` and `decor.js` so models sit on the rendered surface.
 
@@ -158,10 +170,8 @@ Headless Chrome screenshot with software WebGL; waits until the app is loaded; c
 ```
 npx vite build && (npx vite preview --port 4173 &)
 node dev-tools/shot.mjs 'http://localhost:4173/?z=1.35&lon=12&lat=47' /tmp/europe.png
-node dev-tools/shot.mjs 'http://localhost:4173/?mode=routes&z=2&lon=100&lat=10' /tmp/r.png --wait '#rv-panel' \
-  --eval "[...document.querySelectorAll('#rv-list .row')].find(r=>r.textContent.includes('Singapore – Medan')).click()"
 ```
-Panel element ids: `#rv-panel` (routes), `#nt-panel` (network), `#cs-panel` (select). Plain headless screenshots without this helper often fire before the data is loaded.
+Editor: `npx vite --port 5173` then `shot.mjs 'http://localhost:5173/?mode=edit' out.png --wait '#ed-panel' --eval "(async()=>{...})()"` (the editor panel is `#ed-panel`; buttons have `data-tool`, search box `#ed-q`; synthetic pointer events on the canvas fail because of `setPointerCapture`, test picking by calling `labels.pick`). Plain headless screenshots without this helper often fire before the data is loaded.
 
 ## Possible next steps (not agreed, just candidates)
 Render `connections.json` in the normal view (rails are done; roads, ships on ferry routes still to do), 
