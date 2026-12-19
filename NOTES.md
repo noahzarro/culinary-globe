@@ -14,6 +14,7 @@ The data files are hand-curated and **committed**; nothing regenerates them. Scr
 |---|---|---|
 | `public/cities.json` | the 240 cities | JSON array, one city per line, sorted by population |
 | `public/connections.json` | all connections **with their route polylines** | `{"version":1,"connections":[ ...one per line... ]}` |
+| `public/connections-list.json` | **derived mirror** of `connections.json` without any geodata (a, b, names, type, status, km, note, src, ferry mode), one connection per line, for other services to fetch; rewritten by every `Data.save()` (so by `data_tool.py`, the editor and its commit), checked by `validate` | `data_tool.save_connection_list` |
 | `public/ferry-grids.json` | ferry search squares (route inspector only) | one ferry per line, key `"idA-idB"` |
 | `public/tiles_rail.*`, `tiles_road.*`, `tiles_ferry.*` (`.json` + `.bin.gz`) | **derived**: distance-field tiles of all rails / roads / ferry routes for the terrain shader (see "Tracks" below), 3.8 MB gz together | made by `scripts/track_tiles.py` |
 | `public/buildings.json` | **derived**: building layout of every city (`[kind,variant,x,z,rot]` in model units, one city per line) | made by `scripts/city_layout.py` |

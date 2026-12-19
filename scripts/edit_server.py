@@ -22,7 +22,7 @@ os.chdir(os.path.dirname(HERE))                         # the scripts expect the
 import data_tool as dt
 
 PUBLIC, STAGING, HIST, WORK = "public", "data/staging", "data/staging_history", "data/staging_work"
-DATA_FILES = ["cities.json", "connections.json", "buildings.json", "ferry-grids.json", "landcover_cities.png"] + [f"tiles_{k}.{e}" for k in ("rail", "road", "ferry") for e in ("json", "bin.gz")]
+DATA_FILES = ["cities.json", "connections.json", "connections-list.json", "buildings.json", "ferry-grids.json", "landcover_cities.png"] + [f"tiles_{k}.{e}" for k in ("rail", "road", "ferry") for e in ("json", "bin.gz")]
 STATIC_FILES = ["landcover.png", "height.png"]          # terrain inputs of the scripts, linked into the staging folder
 UA = {"User-Agent": "culinary-globe-editor/0.1 (personal project)"}
 

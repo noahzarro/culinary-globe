@@ -4,6 +4,7 @@
 The data files are the source of truth (hand-curated, in version control, never regenerated):
   public/cities.json        the cities                    one city per line
   public/connections.json   the connections + route data  one connection per line
+  public/connections-list.json  the same list WITHOUT any geodata (mirror for other services; written by every save, never edit it)
   public/ferry-grids.json   ferry search debug data (route inspector only)
   (connections.json: "src" = where the geometry of a rail / road connection came from, see geo_sources.py ("ne" = Natural Earth rails). `pts` = fine route from the routing servers, `curve` = smooth coarse Bezier path fitted to it, see conn_curve.py;
    rail and road connections get their curve automatically, the rail / road / ferry texture tiles public/tiles_*.* are rebuilt by scripts/track_tiles.py)
@@ -56,6 +57,20 @@ def save_cities(cities):
     write("cities.json", "[\n" + ",\n".join(dumps(c) for c in cities) + "\n]\n")
 def save_connections(conns):
     write("connections.json", '{"version":1,"connections":[\n' + ",\n".join(dumps(c) for c in conns) + "\n]}\n")
+def connection_summary(c, names):
+    """a connection without any geodata (no pts / curve / gaps / access roads / ferry variants): what another service needs to know about it"""
+    v = (c.get("variants") or {}).get(c.get("mode")) or {}
+    e = {"a": c["a"], "b": c["b"], "aName": names.get(c["a"]), "bName": names.get(c["b"]), "type": c["type"], "status": v.get("status") or c.get("status"),
+         "km": v.get("km") if c["type"] == "ferry" else c.get("km")}
+    note = v.get("note") if c["type"] == "ferry" else c.get("note")
+    if note: e["note"] = note
+    if c.get("src"): e["src"] = c["src"]
+    if c["type"] == "ferry": e["mode"] = c.get("mode")
+    return e
+def save_connection_list(conns, cities):
+    """connections-list.json: every connection, one per line, without geodata (a mirror of connections.json for other services)"""
+    names = {c["id"]: c["name"] for c in cities}
+    write("connections-list.json", '{"version":1,"connections":[\n' + ",\n".join(dumps(connection_summary(c, names)) for c in conns) + "\n]}\n")
 def save_grids(grids):
     write("ferry-grids.json", "{\n" + ",\n".join(f"{dumps(k)}:{dumps(v)}" for k, v in grids.items()) + "\n}\n")
 
@@ -67,7 +82,7 @@ class Data:
         self.by_id = {c["id"]: c for c in self.cities}
     def save(self):
         self.cities.sort(key=lambda c: -c["pop"])
-        save_cities(self.cities); save_connections(self.conns); save_grids(self.grids)
+        save_cities(self.cities); save_connections(self.conns); save_connection_list(self.conns, self.cities); save_grids(self.grids)
 
 def norm(s): return "".join(ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch)).casefold().strip()
 def die(msg, code=1): print("error:", msg, file=sys.stderr); sys.exit(code)
@@ -235,6 +250,9 @@ def cmd_validate(d, args):
         elif any(b[0] not in kinds for b in e["b"]): warns.append(f"{c['name']}: buildings do not match style {c['style']} (run scripts/city_layout.py and city_ground.py)")
     for i in bl:
         if i not in ids: errs.append(f"buildings.json: unknown city {i}")
+    names = {c["id"]: c["name"] for c in d.cities}
+    expect = '{"version":1,"connections":[\n' + ",\n".join(dumps(connection_summary(c, names)) for c in d.conns) + "\n]}\n"
+    if not os.path.exists(P("connections-list.json")) or open(P("connections-list.json"), encoding="utf-8").read() != expect: warns.append("connections-list.json is out of date (run 'format')")
     cnt = {t: sum(1 for c in d.conns if c["type"] == t) for t in TYPES}
     for m in errs: print("ERROR  ", m)
     for m in warns: print("warning", m)
