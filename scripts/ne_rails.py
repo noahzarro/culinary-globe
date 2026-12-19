@@ -103,21 +103,52 @@ def thin(pts):
 _graph = None
 
 
-def trace_pair(ca, cb):
-    """one route between two cities along the raw Natural Earth lines (same method as trace); result like conn_rail.solve"""
+def _leg(coord, tree, g, a, b, limit):
+    """shortest path between two (lat, lon) points along the raw lines -> list of [lon, lat] or an error string"""
+    na, nb = tree.query(xyz(a[1], a[0])), tree.query(xyz(b[1], b[0]))
+    if max(na[0], nb[0]) * R > SNAP_KM: return f"({a[0]:.2f}, {a[1]:.2f}) or ({b[0]:.2f}, {b[1]:.2f}) is more than {SNAP_KM:.0f} km from any Natural Earth rail line"
+    dist, pred = csgraph.dijkstra(g, directed=False, indices=int(na[1]), return_predecessors=True, limit=limit)
+    if not np.isfinite(dist[int(nb[1])]): return "the Natural Earth rail lines do not connect these points"
+    path = [int(nb[1])]
+    while path[-1] != int(na[1]): path.append(int(pred[path[-1]]))
+    return coord[path[::-1]].tolist()
+
+
+def trace_pair(ca, cb, via=None):
+    """route between two cities along the raw Natural Earth lines (same method as trace); result like conn_rail.solve.
+    via = intermediate waypoints [(lat, lon) | None, ...] the track must pass in order (None = a straight gap, no track, between the points around it)"""
     global _graph
     _graph = _graph or load_graph()
     coord, tree, g = _graph
+    anchors = [(ca["lat"], ca["lon"])] + list(via or []) + [(cb["lat"], cb["lon"])]
     straight = poly_km([[ca["lon"], ca["lat"]], [cb["lon"], cb["lat"]]])
-    na, nb = (tree.query(xyz(c["lon"], c["lat"])) for c in (ca, cb))
-    if min(na[0], nb[0]) * R > SNAP_KM or max(na[0], nb[0]) * R > SNAP_KM:
-        return {"status": "failed", "note": f"a city is more than {SNAP_KM:.0f} km from any Natural Earth rail line"}
-    dist, pred = csgraph.dijkstra(g, directed=False, indices=int(na[1]), return_predecessors=True, limit=max(300.0, straight * 3))
-    if not np.isfinite(dist[int(nb[1])]): return {"status": "failed", "note": "the Natural Earth rail lines do not connect these cities"}
-    path = [int(nb[1])]
-    while path[-1] != int(na[1]): path.append(int(pred[path[-1]]))
-    pts = thin(np.vstack([[ca["lon"], ca["lat"]], coord[path[::-1]], [cb["lon"], cb["lat"]]]))
-    km = poly_km(pts.tolist())
+    pts, gaps, forced, prev = [], [], False, None
+    for x in anchors:
+        if x is None: forced = True; continue
+        if prev is not None:
+            if forced:
+                if not pts: pts = [[prev[1], prev[0]]]
+                gaps.append([len(pts) - 1, len(pts)]); pts.append([x[1], x[0]])
+            else:
+                seg = _leg(coord, tree, g, prev, x, max(300.0, poly_km([[prev[1], prev[0]], [x[1], x[0]]]) * 3))
+                if isinstance(seg, str): return {"status": "failed", "note": seg}
+                pts += seg if not pts else seg[1:]
+        prev, forced = x, False
+    pts = [[ca["lon"], ca["lat"]]] + pts + [[cb["lon"], cb["lat"]]]
+    gaps = [[i + 1, j + 1] for i, j in gaps]
+    arr = np.array(pts)
+    keep = np.ones(len(arr), bool)                                          # thin only the real track, a gap keeps its two end points
+    bounds = sorted({0, len(arr) - 1} | {i for gp in gaps for i in gp}); out, new_gaps = [], []
+    for a, b in zip(bounds, bounds[1:]):
+        seg = arr[[a, b]] if [a, b] in gaps else thin(arr[a:b + 1])
+        ia = len(out) - 1 if out else 0
+        out += (seg if not out else seg[1:]).tolist()
+        if [a, b] in gaps: new_gaps.append([ia, len(out) - 1])
+    pts, gaps = out, new_gaps
+    km = poly_km(pts)
     notes = []
+    if gaps: notes.append(f"{len(gaps)} straight bridge(s) without track, {sum(poly_km([pts[i], pts[j]]) for i, j in gaps):.0f} km")
     if km / max(straight, 1) > 1.8: notes.append(f"long detour: {km:.0f} km of track for {straight:.0f} km straight line (x{km / straight:.1f})")
-    return {"status": "warn" if notes else "ok", "note": "; ".join(notes), "km": round(km), "pts": [[round(float(x), 4), round(float(y), 4)] for x, y in pts]}
+    res = {"status": "warn" if notes else "ok", "note": "; ".join(notes), "km": round(km), "pts": [[round(float(x), 4), round(float(y), 4)] for x, y in pts]}
+    if gaps: res["gaps"] = gaps
+    return res

@@ -128,7 +128,7 @@ def _old_atlas(kind, data_dir, dims, rng):
     except (OSError, ValueError, KeyError): return None
 
 
-def build_kind(kind, chains, data_dir="public", verbose=True, changed=None):
+def build_kind(kind, chains, data_dir="public", verbose=True, changed=None, progress=None):
     """changed = the chains that were added or removed since the files were written: only tiles near them are redrawn (None = all)"""
     rng, dims = KINDS[kind]["range"], KINDS[kind]["dims"]
     tiles, redrawn = [], 0
@@ -143,6 +143,7 @@ def build_kind(kind, chains, data_dir="public", verbose=True, changed=None):
         atlas = np.zeros((rows * CELL, COLS * CELL, 4), np.uint8)
         for k, (tx, ty) in enumerate(tiles):
             r, c = divmod(k, COLS)
+            if progress and k % 25 == 0: progress(k / len(tiles))
             if old and (tx, ty) in old[0] and (tx, ty) not in dirty:
                 ro, co = divmod(old[0][(tx, ty)], COLS)
                 atlas[r * CELL:(r + 1) * CELL, c * CELL:(c + 1) * CELL] = old[1][ro * CELL:(ro + 1) * CELL, co * CELL:(co + 1) * CELL]
@@ -159,16 +160,19 @@ def build_kind(kind, chains, data_dir="public", verbose=True, changed=None):
     return len(tiles)
 
 
-def build(conns, data_dir="public", verbose=True, kinds=None, prev_conns=None):
+def build(conns, data_dir="public", verbose=True, kinds=None, prev_conns=None, progress=None):
+    """progress(label, fraction): fraction runs 0..1 over all kinds"""
     chains = chains_of(conns)
     before = chains_of(prev_conns) if prev_conns is not None else None
-    for kind in kinds or KINDS:
+    todo = list(kinds or KINDS)
+    for ki, kind in enumerate(todo):
         changed = None
         if before is not None:                                              # chains that exist only before or only now
             key = lambda c: json.dumps(c, separators=(",", ":"))
             a, b = {key(c): c for c in before[kind]}, {key(c): c for c in chains[kind]}
             changed = [c for k, c in a.items() if k not in b] + [c for k, c in b.items() if k not in a]
-        build_kind(kind, chains[kind], data_dir, verbose, changed)
+        build_kind(kind, chains[kind], data_dir, verbose, changed,
+                   (lambda f, kind=kind, ki=ki: progress(f"Rendering {kind} tiles", (ki + f) / len(todo))) if progress else None)
 
 
 def main():

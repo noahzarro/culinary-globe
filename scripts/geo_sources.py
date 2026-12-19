@@ -69,10 +69,12 @@ def listing():
     return {t: [{"id": k, "label": v[0], "default": i == 0} for i, (k, v) in enumerate(s.items())] for t, s in _sources().items()}
 
 
-def solve(typ, source, ca, cb):
+def solve(typ, source, ca, cb, via=None):
+    """via = waypoints [(lat, lon) | None, ...] the route has to pass (None = straight gap); only the naturalearth rail source supports it"""
     s = _sources()[typ]
     source = source or next(iter(s))
     if source not in s: raise ValueError(f"unknown {typ} source '{source}' (choose from {', '.join(s)})")
-    r = s[source][1](ca, cb)
+    if via and source != "naturalearth": raise ValueError("waypoints (--via) are only supported by the naturalearth rail source")
+    r = s[source][1](ca, cb, via) if via else s[source][1](ca, cb)
     r["src"] = "ne" if source == "naturalearth" else source
     return r

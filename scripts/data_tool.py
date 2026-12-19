@@ -24,7 +24,7 @@ Commands
   city-remove NAME...              remove cities and everything attached to them (connections, grids)
   city-style NAME STYLE            change the 3D model style: skyscraper western oriental asian basic
 
-  conn-add A B rail|road|ferry [--replace] [--offline] [--source S]   compute the route and add it (rail / road geometry source: scripts/geo_sources.py)
+  conn-add A B rail|road|ferry [--replace] [--offline] [--source S] [--via WAYPOINTS]   compute the route and add it (rail / road geometry source: scripts/geo_sources.py)
   conn-remove A B [TYPE]           remove connection(s) between two cities
 
 City arguments are names (case/accent-insensitive: 'zurich' finds Zürich), 'Name@ISO' to disambiguate, or the numeric id.
@@ -114,20 +114,20 @@ def make_item(a, b, typ, r, grids):
     return item
 
 _sea = None
-def compute(d, ca, cb, typ, source=None):
+def compute(d, ca, cb, typ, source=None, via=None):
     """route between two cities; rail / road geometry comes from `source` (see geo_sources.py), ferries are computed locally"""
     global _sea
     if typ in ("rail", "road"):
-        import geo_sources; return geo_sources.solve(typ, source, ca, cb)
+        import geo_sources; return geo_sources.solve(typ, source, ca, cb, via)
     import conn_ferry
     _sea = _sea or conn_ferry.Sea()
     return conn_ferry.solve(_sea, ca, cb)
 
-def add_connection(d, ca, cb, typ, replace=False, source=None):
+def add_connection(d, ca, cb, typ, replace=False, source=None, via=None):
     """returns the new item, or None if no route was found (nothing is changed then)"""
     old = [x for x in d.conns if pair_key(x["a"], x["b"], x["type"]) == pair_key(ca["id"], cb["id"], typ)]
     if old and not replace: die(f"{label(d, old[0])} already exists (use --replace to recompute it)")
-    r = compute(d, ca, cb, typ, source)
+    r = compute(d, ca, cb, typ, source, via)
     if r["status"] == "failed" or (typ != "ferry" and not r.get("pts")):
         if cc.MISSES: r = {"note": "offline mode and this routing request is not in the cache - run again without --offline"}
         return None, r
@@ -143,20 +143,23 @@ def describe(d, item):
     return f'{label(d, item)}: {item["status"]}, {item.get("km", "?")} km{extra}' + (f' - {item["note"]}' if item.get("note") else "")
 
 # ---------------------------------------------------------------- commands
-def refresh_art(d):
-    """rebuild the building layouts and the city ground texture after the set of cities (or a style) changed"""
+def refresh_art(d, progress=None):
+    """rebuild the building layouts and the city ground texture after the set of cities (or a style) changed; progress(label, fraction or None)"""
     import city_layout, city_ground
+    progress = progress or (lambda label, frac=None: None)
+    progress("Laying out buildings", None)
     res, stats = city_layout.build_all(d.cities, DATA)
     city_layout.save(res, d.cities, DATA)
+    progress("Painting city ground", None)
     px = city_ground.paint(DATA, d.cities, res)
     print(f"rebuilt buildings.json ({sum(len(r['b']) for r in res.values())} buildings) and landcover_cities.png ({px} ground px)")
     for key, text in (("missing", "NOT laid out (no land nearby)"), ("short", "fewer buildings than planned")):
         if stats[key]: print(f"note: {text}: {', '.join(stats[key])}")
 
-def refresh_rails(d, prev=None):
+def refresh_rails(d, prev=None, progress=None):
     """rebuild the rail / road / ferry texture tiles; with the connections from before the change (prev) only the tiles near changed tracks are redrawn"""
     import track_tiles
-    track_tiles.build(d.conns, DATA, prev_conns=prev)
+    track_tiles.build(d.conns, DATA, prev_conns=prev, progress=progress)
 
 def cmd_curves(d, args):
     import conn_curve
@@ -307,10 +310,14 @@ def cmd_city_style(d, args):
     if args.style not in STYLES: die(f"style must be one of {STYLES}")
     c = find_city(d, args.name); c["style"] = args.style; d.save(); print(f'{c["name"]}: style {args.style}'); refresh_art(d); return 0
 
+def parse_via(text):
+    if not text: return None
+    return [None if t.strip() == "gap" else tuple(float(v) for v in t.split(",")) for t in text.split(";") if t.strip()]
+
 def cmd_conn_add(d, args):
     if args.type not in TYPES: die(f"type must be one of {TYPES}")
     ca, cb = find_city(d, args.a), find_city(d, args.b)
-    item, r = add_connection(d, ca, cb, args.type, args.replace, args.source)
+    item, r = add_connection(d, ca, cb, args.type, args.replace, args.source, parse_via(args.via))
     if item is None: print(f'NO ROUTE: {ca["name"]} - {cb["name"]} ({args.type}): {r.get("note")}'); return 2
     d.save(); print("added", describe(d, item))
     refresh_rails(d)
@@ -336,7 +343,7 @@ def main():
     p = sp.add_parser("city-add"); p.add_argument("name"); p.add_argument("--iso"); p.add_argument("--id", type=int); p.add_argument("--style")
     p = sp.add_parser("city-remove"); p.add_argument("names", nargs="+")
     p = sp.add_parser("city-style"); p.add_argument("name"); p.add_argument("style")
-    p = sp.add_parser("conn-add"); p.add_argument("a"); p.add_argument("b"); p.add_argument("type"); p.add_argument("--replace", action="store_true"); p.add_argument("--offline", action="store_true"); p.add_argument("--source", help="geometry source for rail / road, see geo_sources.py")
+    p = sp.add_parser("conn-add"); p.add_argument("a"); p.add_argument("b"); p.add_argument("type"); p.add_argument("--replace", action="store_true"); p.add_argument("--offline", action="store_true"); p.add_argument("--source", help="geometry source for rail / road, see geo_sources.py"); p.add_argument("--via", help="waypoints 'lat,lon;lat,lon;gap;lat,lon' (naturalearth rail only): the track passes them in order, 'gap' = straight bridge without track")
     p = sp.add_parser("conn-remove"); p.add_argument("a"); p.add_argument("b"); p.add_argument("type", nargs="?")
     args = ap.parse_args()
     global DATA; DATA = args.data_dir

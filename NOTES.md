@@ -121,7 +121,9 @@ Never `pkill -f <pattern>` (it kills your own shell); stop servers with `kill $(
 ## Map editor (`/?mode=edit`, dev server only: `npm run dev`)
 `npm run dev` (vite) also starts `scripts/edit_server.py` (port 5174, `/api` is proxied; needs `.venv`). The editor is the normal 3D map plus one panel
 (`src/editor.js`) with four tools: **remove city** (click), **remove connection** (click a route, or a city to list its connections; type filter),
-**add connection** (click two cities, type rail/road/ferry, geometry source), **add city** (search box). Every change is POSTed to the server, which applies it to a
+**add connection** (click two cities, type rail/road/ferry, geometry source), **add city** (search box). Every change is POSTed to the server as a **job** (queue + one worker thread, `/api/change` returns at once; the panel's *Processing* list polls `/api/state`: steps such as
+looking up the route / laying out buildings / painting ground / rendering rail|road|ferry tiles, with a progress bar where the progress is known; failures stay listed until dismissed;
+finished jobs reload the map when the queue is empty; undo / discard / commit wait for the queue). The worker applies it to a copy (`data/staging_work`) of the
 **staging copy** of the data (`data/staging`, git-ignored; the static terrain files are symlinked): routes are looked up, `buildings.json` / city ground / track
 tiles are rebuilt (tiles incrementally: only tiles near the changed tracks, `track_tiles.build(prev_conns=...)`), the change is added to the **change list** and the
 page reloads with the staging data (`src/dataBase.js`: `DATA` = `/api/data/` in the editor) at the same view (sessionStorage `cg-view`). **Undo last** restores
@@ -129,7 +131,7 @@ the snapshot of the step before (`data/staging_history`), **Discard all** resets
 (it does not run git: review and commit them yourself). Closing the page keeps pending changes (the journal is `data/staging/changes.json`).
 *Geometry sources* (`scripts/geo_sources.py`, a registry `SOURCES[type][name]`, first = default; the editor's drop-down is filled from it, the choice is stored in the
 connection as `src`; `data_tool.py conn-add --source S` too): rail = `openrail` (OpenRailRouting on OSM, online) or `naturalearth` (raw Natural Earth lines, offline, coarse);
-road = `osrm` or `valhalla` (both OSM, online); ferry has none (sea mask). Candidates to add: GraphHopper / OpenRouteService (free key), a self-hosted OSRM, GPX/GeoJSON upload.
+the `naturalearth` rail source also takes waypoints (`data_tool.py conn-add A B rail --source naturalearth --via "lat,lon;lat,lon;gap;lat,lon"`: the track passes them in order, `gap` = a straight bridge without track, e.g. the Strait of Messina; used for Novosibirsk-Vladivostok over the Trans-Siberian line and Rome-Palermo); road = `osrm` or `valhalla` (both OSM, online); ferry has none (sea mask). Candidates to add: GraphHopper / OpenRouteService (free key), a self-hosted OSRM, GPX/GeoJSON upload.
 *City search* (`/api/search?q=`, no AI): first the local Natural Earth populated places (the dataset the cities came from, with population and capital flag), then
 Nominatim (OpenStreetMap geocoder, free, no key, max 1 request/s, shows population when OSM has it; ids = 10^10 + OSM id). The default building style comes from
 `city_styles.style_of`; name, country, population, style and capital flag are editable before adding. API: `scripts/edit_server.py` docstring.

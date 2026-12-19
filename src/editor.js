@@ -18,8 +18,9 @@ export async function createEditor({ globe, camera, renderer, controls, decor, c
   try { server = await api('state'); } catch { server = null; }
 
   // ---------------------------------------------------------------- state
-  let tool = null, cityA = null, cityB = null, picked = null, hoverCity = null, hoverConn = null, busy = false;
-  let changes = server ? server.changes : [];
+  let tool = null, cityA = null, cityB = null, picked = null, hoverCity = null, hoverConn = null;
+  const busy = false;
+  let changes = server ? server.changes : [], jobs = server ? server.jobs : [];
   const sources = server ? server.sources : { rail: [], road: [] }, styles = server ? server.styles : [];
   let search = { q: '', results: [], chosen: null, loading: false };
   const type = { value: 'rail' }, chosenSource = { rail: localStorage.getItem('cg-src-rail'), road: localStorage.getItem('cg-src-road') };
@@ -75,7 +76,6 @@ export async function createEditor({ globe, camera, renderer, controls, decor, c
     #ed-panel .row{padding:3px 4px;border-radius:4px;font-size:12px} #ed-panel .row.link{cursor:pointer} #ed-panel .row.link:hover,#ed-panel .row.sel{background:rgba(255,255,255,.12)}
     #ed-panel .dim{opacity:.6} #ed-panel .err{color:#ff8a8a;margin-top:6px} #ed-panel .hint{opacity:.7;font-size:12px;margin:6px 0}
     #ed-panel .scroll{max-height:200px;overflow:auto}
-    #ed-busy{position:fixed;inset:0;background:rgba(5,8,14,.55);color:#fff;font:15px system-ui;display:none;align-items:center;justify-content:center;z-index:20;text-align:center}
     #ed-overlay{position:fixed;inset:0;pointer-events:none;z-index:1}`;
   document.head.append(css);
   const overlay = document.createElement('canvas');
@@ -84,9 +84,6 @@ export async function createEditor({ globe, camera, renderer, controls, decor, c
   const ctx = overlay.getContext('2d');
   const resize = () => { overlay.width = innerWidth; overlay.height = innerHeight; };
   resize(); addEventListener('resize', resize);
-  const busyEl = document.createElement('div');
-  busyEl.id = 'ed-busy';
-  document.body.append(busyEl);
   const panel = document.createElement('div');
   panel.id = 'ed-panel';
   document.body.append(panel);
@@ -101,7 +98,7 @@ export async function createEditor({ globe, camera, renderer, controls, decor, c
   const connsOf = (id) => connections.filter((c) => c.a === id || c.b === id);
 
   function toolBody() {
-    if (!tool) return '<div class="hint">Pick a tool. Changes are processed at once (routes, buildings, textures) and shown on the map; they only go into the repo when you commit.</div>';
+    if (!tool) return '<div class="hint">Pick a tool. Each change is queued and processed in the background (see Processing); the map reloads when the queue is done. Nothing goes into the repo until you commit.</div>';
     let h = `<div class="hint">${hints[tool]}</div>`;
     if (tool === 'city-remove') {
       if (cityA) h += `<div><b>${esc(cityA.name)}</b> <span class="dim">${esc(cityA.country)}</span></div><div class="dim">${connsOf(cityA.id).length} connection(s) will go with it</div><button class="danger" id="ed-do">Remove city</button>`;
@@ -137,11 +134,21 @@ export async function createEditor({ globe, camera, renderer, controls, decor, c
     return h;
   }
 
+  const jobsHtml = () => !jobs.length ? '' : `<h4>Processing</h4>` + jobs.map((j) => {
+    const pct = Math.round(j.progress * 100), failed = j.status === 'failed', done = j.status === 'done';
+    const color = failed ? '#c44' : done ? '#3a9a55' : '#3d6fd6';
+    return `<div class="row" style="margin-bottom:4px"><div>${failed ? '✗' : done ? '✓' : j.status === 'queued' ? '⏳' : '⚙'} <b>${esc(j.title)}</b>${failed ? `<button data-dismiss="${j.id}" style="float:right;padding:0 6px">×</button>` : ''}</div>
+      <div class="dim">${failed ? esc(j.error) : done ? 'done' : j.status === 'queued' ? 'waiting in the queue' : `step ${j.step + 1}/${j.steps.length}: ${esc(j.label)}${j.frac != null ? ' ' + Math.round(j.frac * 100) + '%' : ' …'}`}</div>
+      <div style="height:5px;background:#26324a;border-radius:3px;margin-top:3px"><div style="height:5px;width:${failed ? 100 : pct}%;background:${color};border-radius:3px;${j.status === 'running' && j.frac == null ? 'opacity:.6' : ''}"></div></div></div>`;
+  }).join('');
+  const working = () => jobs.some((j) => j.status === 'queued' || j.status === 'running');
+
   function render() {
     const keepFocus = document.activeElement && document.activeElement.id === 'ed-q' ? document.activeElement.selectionStart : null;
     panel.innerHTML = `<b>Map editor</b> ${server ? '' : '<span class="err">edit server not reachable</span>'}
       <div style="margin-top:6px">${TOOLS.map(([k, l]) => `<button data-tool="${k}" class="${tool === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       ${toolBody()}${error ? `<div class="err">${esc(error)}</div>` : ''}
+      ${jobsHtml()}
       <h4>Changes (${changes.length})</h4>
       <div class="scroll">${changes.map((c) => `<div class="row" title="${esc(c.log || '')}"><span class="dim">${esc(c.time)}</span> ${esc(c.summary)}</div>`).join('') || '<div class="dim">none yet</div>'}</div>
       <div style="margin-top:8px"><button id="ed-undo" ${changes.length ? '' : 'disabled'}>Undo last</button><button id="ed-discard" class="danger" ${changes.length ? '' : 'disabled'}>Discard all</button>
@@ -150,20 +157,37 @@ export async function createEditor({ globe, camera, renderer, controls, decor, c
     if (keepFocus !== null) { const q = panel.querySelector('#ed-q'); if (q) { q.focus(); q.setSelectionRange(keepFocus, keepFocus); } }
   }
 
+  const saveView = () => sessionStorage.setItem('cg-view', JSON.stringify({ lon: (controls.lon * 180) / Math.PI, lat: (controls.lat * 180) / Math.PI, z: camera.position.z }));
+  // changes are queued on the server and processed one after the other; the job list below polls their progress. When the queue is empty the map reloads with the new data.
   async function send(path, body, label) {
-    if (busy) return;
-    busy = true; error = '';
-    busyEl.style.display = 'flex'; busyEl.innerHTML = `<div>${esc(label)}<br><span style="opacity:.7;font-size:12px">looking up routes, rebuilding buildings and textures …</span></div>`;
+    if (path !== 'change' && working()) { error = 'wait until the running changes are processed'; render(); return; }
+    error = '';
     try {
       const res = await api(path, body);
-      if (!res.ok) { error = res.error || 'failed'; busy = false; busyEl.style.display = 'none'; render(); return; }
-      sessionStorage.setItem('cg-view', JSON.stringify({ lon: (controls.lon * 180) / Math.PI, lat: (controls.lat * 180) / Math.PI, z: camera.position.z }));
-      location.reload();
-    } catch (e) { error = String(e); busy = false; busyEl.style.display = 'none'; render(); }
+      if (!res.ok) { error = res.error || 'failed'; render(); return; }
+      if (path === 'change') { jobs.push(res.job); tool = null; cityA = cityB = picked = null; render(); poll(); }
+      else { saveView(); location.reload(); }
+    } catch (e) { error = String(e); render(); }
+  }
+  let polling = false;
+  async function poll() {
+    if (polling) return;
+    polling = true;
+    let sawDone = false;
+    while (working()) {
+      await new Promise((r) => setTimeout(r, 700));
+      try { const st = await api('state'); jobs = st.jobs; changes = st.changes; } catch { /* server busy, try again */ }
+      if (jobs.some((j) => j.status === 'done')) sawDone = true;
+      render();
+    }
+    polling = false;
+    if (sawDone && !jobs.some((j) => j.status === 'failed')) { saveView(); location.reload(); }   // failed jobs stay on screen until dismissed
+    else if (sawDone) { saveView(); setTimeout(() => location.reload(), 4000); }
   }
 
   panel.addEventListener('click', (e) => {
     const t = e.target.closest('button, .row.link'); if (!t) return;
+    if (t.dataset.dismiss) { api('dismiss', { id: +t.dataset.dismiss }).then(() => { jobs = jobs.filter((j) => j.id !== +t.dataset.dismiss); render(); }); return; }
     if (t.dataset.tool) { tool = t.dataset.tool; cityA = cityB = picked = null; error = ''; render(); return; }
     if (t.dataset.t) { type.value = t.dataset.t; render(); return; }
     if (t.dataset.c !== undefined) { picked = connections[+t.dataset.c]; render(); return; }
@@ -201,6 +225,7 @@ export async function createEditor({ globe, camera, renderer, controls, decor, c
     }, 400);
   });
   render();
+  if (working()) poll();
 
   // ---------------------------------------------------------------- map interaction
   let down = null;
