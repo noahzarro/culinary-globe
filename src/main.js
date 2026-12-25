@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import './ui.js';
 import { GlobeControls } from './globeControls.js';
 import { createRails } from './rails.js';
 import { createRoads } from './roads.js';
@@ -6,6 +7,8 @@ import { createFerries } from './ferries.js';
 import { connectionChains } from './curve.js';
 import { createCityModels } from './cityModels.js';
 import { createCityLabels } from './labels.js';
+import { createParty } from './party.js';
+import { game } from './game.js';
 import { DATA, EDIT } from './dataBase.js';
 import { createDecor, SEG_W, SEG_H, SHOW_BELOW } from './decor.js';
 
@@ -278,7 +281,8 @@ const controls = new GlobeControls(camera, renderer.domElement, pivot, { min: 1.
 { // optional view override for testing: ?z=1.4&lon=10&lat=48
   const q = new URLSearchParams(location.search);
   camera.position.z = q.has('free') ? +q.get('z') : THREE.MathUtils.clamp(q.has('z') ? +q.get('z') : controls.max, controls.min, controls.max); // ?free skips the zoom clamp (debug)
-  controls.setView(+q.get('lon') || 10, +q.get('lat') || 30);
+  const home = game.state?.current_city;                                 // the map opens on the party's city
+  controls.setView(+q.get('lon') || home?.lon || 10, +q.get('lat') || home?.lat || 30);
   try {                                                                   // the editor reloads the page after every change: come back to the same view
     const v = EDIT && JSON.parse(sessionStorage.getItem('cg-view') || 'null');
     if (v) { camera.position.z = THREE.MathUtils.clamp(v.z, controls.min, controls.max); controls.setView(v.lon, v.lat); }
@@ -333,6 +337,7 @@ function updateGlow() {
 const rails = await createRails({ globe, decor, baseUrl: DATA });
 const roads = createRoads({ globe, decor, chains });
 const ferries = createFerries({ globe, decor, chains });
+const party = EDIT ? null : createParty({ globe, camera, decor, cities: cityList, buildings, chains, controls, canvas: renderer.domElement });
 const editor = EDIT ? await (await import('./editor.js')).createEditor({ globe, camera, renderer, controls, decor, cities: cityList, connections, chains, labels, canvas: renderer.domElement }) : null;
 
 addEventListener('resize', () => {
@@ -342,7 +347,7 @@ addEventListener('resize', () => {
 });
 renderer.setAnimationLoop(() => {
   controls.update(); updateGlow();
-  const t = performance.now() / 1000; rails.update(t); roads.update(t); ferries.update(t);
+  const t = performance.now() / 1000; rails.update(t); roads.update(t); ferries.update(t); if (party) party.update(t);
   decor.update(camera); labels.update(); if (editor) editor.update();
   renderer.render(scene, camera);
 });
